@@ -11,7 +11,7 @@ require("dotenv").config({
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
-const { randomBytes, randomUUID } = require("node:crypto");
+const { randomBytes, randomUUID, createHmac, timingSafeEqual } = require("node:crypto");
 const express = require("express");
 const session = require("express-session");
 const bcrypt = require("bcryptjs");
@@ -54,7 +54,9 @@ app.use(helmet({
     contentSecurityPolicy: false,
     crossOriginEmbedderPolicy: false
 }));
-app.use(express.json({ limit: "16kb", strict: true }));
+app.use(express.json({ limit: "100kb", strict: true, verify: (request, response, buffer) => {
+    request.rawBody = Buffer.from(buffer);
+} }));
 app.use(session({
     name: "hoz.sid",
     secret: SESSION_SECRET,
@@ -491,6 +493,376 @@ function buildOrder(body, products) {
     };
 }
 
+function validateCheckoutOrder(body, user, products) {
+    if (!isPlainObject(body) || !isPlainObject(body.customer)) {
+        throw new HttpError(400, "Enter your contact and delivery details.");
+    }
+
+    const name = cleanText(body.customer.name, 101);
+    const email = normalizeEmail(body.customer.email);
+    const phone = cleanText(body.customer.phone, 31);
+    const address = cleanText(body.customer.address, 301);
+
+    if (
+        name.length < 2 || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name) ||
+        !isValidEmail(email) ||
+        phone.length < 7 || phone.length > 30 || /[\u0000-\u001f\u007f]/.test(phone) ||
+        address.length < 5 || address.length > 300 || /[\u0000-\u001f\u007f]/.test(address)
+    ) {
+        throw new HttpError(400, "Enter a name, valid email, phone number, and delivery address.");
+    }
+
+    if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 20) {
+        throw new HttpError(400, "Your bag must contain between 1 and 20 product lines.");
+    }
+
+    const requested = new Map();
+    for (const item of body.items) {
+        if (!isPlainObject(item)) {
+            throw new HttpError(400, "A product in your bag is not valid.");
+        }
+        const productId = cleanText(item.productId, 80);
+        const quantity = Number(item.quantity);
+        if (!productId || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
+            throw new HttpError(400, "Each item needs a product and a quantity from 1 to 99.");
+        }
+        const combined = (requested.get(productId) || 0) + quantity;
+        if (combined > 99) {
+            throw new HttpError(400, "A product quantity cannot be greater than 99.");
+        }
+        requested.set(productId, combined);
+    }
+
+    const items = [];
+    for (const [productId, quantity] of requested) {
+        const product = products.find(
+            (entry) => entry.id === productId && entry.active !== false
+        );
+        if (!product || !Number.isSafeInteger(Number(product.unitPrice)) || Number(product.unitPrice) < 1) {
+            throw new HttpError(400, "One of the selected products is no longer available.");
+        }
+
+        const unitPriceNaira = Number(product.unitPrice);
+        const lineTotalKobo = unitPriceNaira * quantity * 100;
+        if (!Number.isSafeInteger(lineTotalKobo)) {
+            throw new HttpError(400, "The order total is too large.");
+        }
+
+        items.push({
+            productId: product.id,
+            productName: product.name,
+            quantity,
+            unitPriceNaira,
+            lineTotalKobo
+        });
+    }
+
+    const amountKobo = items.reduce((sum, item) => sum + item.lineTotalKobo, 0);
+    if (!Number.isSafeInteger(amountKobo) || amountKobo < 1) {
+        throw new HttpError(400, "The order total is not valid.");
+    }
+
+    return {
+        id: randomUUID(),
+        userId: user ? user.id : null,
+        customerName: name,
+        customerEmail: email,
+        customerPhone: phone,
+        deliveryAddress: address,
+        amountKobo,
+        currency: "NGN",
+        items
+    };
+}
+
+function requirePaystackSecret() {
+    const secretKey = process.env.PAYSTACK_SECRET_KEY;
+    if (typeof secretKey !== "string" || secretKey.trim().length === 0) {
+        throw new HttpError(
+            503,
+            "Payments are not configured yet. Add your Paystack test secret key to .env."
+        );
+    }
+    const normalizedKey = secretKey.trim();
+    if (isProduction && /^(?:sk|rk)_test_/.test(normalizedKey)) {
+        throw new HttpError(503, "Use a Paystack live secret key when the site is in production mode.");
+    }
+    if (!isProduction && !/^(?:sk|rk)_test_/.test(normalizedKey)) {
+        throw new HttpError(503, "Use a Paystack test secret key while the site is in development mode.");
+    }
+    return normalizedKey;
+}
+
+function getPaystackCallbackUrl() {
+    const baseUrl = process.env.APP_BASE_URL || "http://localhost:" + (process.env.PORT || "3000");
+    let parsedBase;
+    try {
+        parsedBase = new URL(baseUrl);
+    } catch {
+        throw new HttpError(503, "Set APP_BASE_URL to the address of this website.");
+    }
+
+    if (!['http:', 'https:'].includes(parsedBase.protocol)) {
+        throw new HttpError(503, "APP_BASE_URL must use HTTP or HTTPS.");
+    }
+
+    if (isProduction && parsedBase.protocol !== "https:") {
+        throw new HttpError(503, "APP_BASE_URL must use HTTPS in production.");
+    }
+
+    return new URL("/api/payments/paystack/callback", parsedBase).toString();
+}
+
+async function callPaystack(pathname, options = {}) {
+    const secretKey = requirePaystackSecret();
+    let providerResponse;
+    try {
+        providerResponse = await fetch("https://api.paystack.co" + pathname, {
+            ...options,
+            headers: {
+                Authorization: "Bearer " + secretKey,
+                ...(options.body ? { "Content-Type": "application/json" } : {}),
+                ...(options.headers || {})
+            },
+            signal: AbortSignal.timeout(20000)
+        });
+    } catch {
+        throw new HttpError(502, "Paystack could not be reached. Please try again.");
+    }
+
+    const result = await providerResponse.json().catch(() => null);
+    if (!providerResponse.ok || !result || result.status !== true) {
+        throw new HttpError(502, "Paystack could not complete the request. Please try again.");
+    }
+    return result.data;
+}
+
+function isPaystackReference(value) {
+    return typeof value === "string" && /^hoz-[a-f0-9]{48}$/.test(value);
+}
+
+async function initializePaystackCheckout(user, body) {
+    if (user && user.role !== "admin" && user.role !== "customer") {
+        throw new HttpError(403, "This account cannot start checkout.");
+    }
+
+    requirePaystackSecret();
+    const callbackUrl = getPaystackCallbackUrl();
+    const products = await readJsonFile(PRODUCT_FILE, []);
+    const order = validateCheckoutOrder(body, user, products);
+    const reference = "hoz-" + randomBytes(24).toString("hex");
+    const createdAt = new Date().toISOString();
+
+    const insertOrder = database.prepare(
+        "INSERT INTO checkout_orders " +
+        "(id, user_id, customer_name, customer_email, customer_phone, delivery_address, " +
+        "amount_kobo, currency, status, payment_reference, created_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    );
+    const insertItem = database.prepare(
+        "INSERT INTO checkout_order_items " +
+        "(order_id, product_id, product_name, quantity, unit_price_naira, line_total_kobo) " +
+        "VALUES (?, ?, ?, ?, ?, ?)"
+    );
+
+    database.transaction(() => {
+        insertOrder.run(
+            order.id,
+            order.userId,
+            order.customerName,
+            order.customerEmail,
+            order.customerPhone,
+            order.deliveryAddress,
+            order.amountKobo,
+            order.currency,
+            "initializing",
+            reference,
+            createdAt
+        );
+        for (const item of order.items) {
+            insertItem.run(
+                order.id,
+                item.productId,
+                item.productName,
+                item.quantity,
+                item.unitPriceNaira,
+                item.lineTotalKobo
+            );
+        }
+    })();
+
+    try {
+        const providerData = await callPaystack("/transaction/initialize", {
+            method: "POST",
+            body: JSON.stringify({
+                email: order.customerEmail,
+                amount: order.amountKobo,
+                currency: order.currency,
+                reference,
+                callback_url: callbackUrl,
+                metadata: JSON.stringify({ order_id: order.id })
+            })
+        });
+
+        if (
+            !providerData ||
+            providerData.reference !== reference ||
+            typeof providerData.authorization_url !== "string" ||
+            !providerData.authorization_url.startsWith("https://checkout.paystack.com/")
+        ) {
+            throw new HttpError(502, "Paystack returned an invalid checkout link.");
+        }
+
+        database.prepare(
+            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status = ?"
+        ).run("pending", order.id, "initializing");
+
+        return {
+            orderId: order.id,
+            reference,
+            authorizationUrl: providerData.authorization_url
+        };
+    } catch (error) {
+        database.prepare(
+            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status = ?"
+        ).run("initialization_failed", order.id, "initializing");
+        throw error;
+    }
+}
+
+function publicCheckoutStatus(order) {
+    const items = database.prepare(
+        "SELECT product_id AS productId, quantity FROM checkout_order_items WHERE order_id = ?"
+    ).all(order.id);
+
+    return {
+        orderId: order.id,
+        reference: order.payment_reference,
+        status: order.status,
+        currency: order.currency,
+        amountKobo: order.amount_kobo,
+        items
+    };
+}
+
+async function verifyPaystackCheckout(reference) {
+    if (!isPaystackReference(reference)) {
+        throw new HttpError(400, "The payment reference is not valid.");
+    }
+
+    const order = database.prepare(
+        "SELECT * FROM checkout_orders WHERE payment_reference = ?"
+    ).get(reference);
+    if (!order) throw new HttpError(404, "The order was not found.");
+
+    if (order.status === "paid" || order.status === "review" ||
+        order.status === "failed" || order.status === "initialization_failed") {
+        return publicCheckoutStatus(order);
+    }
+
+    const providerData = await callPaystack(
+        "/transaction/verify/" + encodeURIComponent(reference),
+        { method: "GET" }
+    );
+
+    if (!providerData || providerData.reference !== reference) {
+        database.prepare(
+            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status != ?"
+        ).run("review", order.id, "paid");
+        return publicCheckoutStatus(
+            database.prepare("SELECT * FROM checkout_orders WHERE id = ?").get(order.id)
+        );
+    }
+
+    if (providerData.status === "success") {
+        const amountMatches = Number(providerData.amount) === order.amount_kobo;
+        const currencyMatches = providerData.currency === order.currency;
+
+        if (!amountMatches || !currencyMatches) {
+            database.prepare(
+                "UPDATE checkout_orders SET status = ?, provider_transaction_id = ? " +
+                "WHERE id = ? AND status != ?"
+            ).run("review", String(providerData.id || ""), order.id, "paid");
+        } else {
+            database.prepare(
+                "UPDATE checkout_orders SET status = ?, provider_transaction_id = ?, paid_at = ? " +
+                "WHERE id = ? AND status != ?"
+            ).run("paid", String(providerData.id), new Date().toISOString(), order.id, "paid");
+        }
+    } else if (["failed", "abandoned", "reversed"].includes(providerData.status)) {
+        database.prepare(
+            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status NOT IN (?, ?)"
+        ).run("failed", order.id, "paid", "review");
+    }
+
+    const updatedOrder = database.prepare(
+        "SELECT * FROM checkout_orders WHERE id = ?"
+    ).get(order.id);
+    return publicCheckoutStatus(updatedOrder);
+}
+
+function safeEqualBuffers(left, right) {
+    return Buffer.isBuffer(left) &&
+        Buffer.isBuffer(right) &&
+        left.length === right.length &&
+        timingSafeEqual(left, right);
+}
+
+function verifyPaystackWebhook(request) {
+    const rawBody = request.rawBody;
+    if (!Buffer.isBuffer(rawBody)) return false;
+
+    const signingSecret = process.env.PAYSTACK_WEBHOOK_SECRET;
+    const currentHeader = request.get("paystack-signature");
+
+    if (signingSecret && currentHeader) {
+        let timestamp = null;
+        const signatures = [];
+        for (const part of currentHeader.split(",")) {
+            const separator = part.indexOf("=");
+            if (separator < 0) continue;
+            const key = part.slice(0, separator).trim();
+            const value = part.slice(separator + 1).trim();
+
+            if (key === "t") {
+                if (timestamp !== null || !/^\d+$/.test(value)) return false;
+                timestamp = Number(value);
+            } else if (key === "v1") {
+                const colon = value.indexOf(":");
+                if (colon >= 0) signatures.push(value.slice(colon + 1));
+            }
+        }
+
+        if (
+            Number.isSafeInteger(timestamp) &&
+            Math.abs(Math.floor(Date.now() / 1000) - timestamp) <= 300
+        ) {
+            const expected = createHmac("sha512", signingSecret)
+                .update(String(timestamp) + ".")
+                .update(rawBody)
+                .digest();
+
+            if (signatures.some((value) =>
+                /^[0-9a-f]{128}$/i.test(value) &&
+                safeEqualBuffers(expected, Buffer.from(value, "hex"))
+            )) {
+                return true;
+            }
+        }
+    }
+
+    const legacySignature = request.get("x-paystack-signature") || "";
+    const legacySecret = process.env.PAYSTACK_SECRET_KEY;
+    if (
+        legacySecret &&
+        /^[0-9a-f]{128}$/i.test(legacySignature)
+    ) {
+        const expected = createHmac("sha512", legacySecret).update(rawBody).digest();
+        return safeEqualBuffers(expected, Buffer.from(legacySignature, "hex"));
+    }
+
+    return false;
+}
 app.get("/api/health", (request, response) => {
     response.json({ status: "ok" });
 });
@@ -542,6 +914,92 @@ app.post("/api/orders", async (request, response) => {
     response.status(201).json({ order });
 });
 
+app.post("/api/payments/paystack/initialize", rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: "draft-8",
+    legacyHeaders: false
+}), async (request, response) => {
+    response.set("Cache-Control", "no-store");
+    const result = await initializePaystackCheckout(request.user, request.body);
+    response.status(201).json(result);
+});
+
+app.get("/api/payments/paystack/callback", async (request, response) => {
+    const reference = cleanText(request.query.reference || request.query.trxref, 100);
+    if (!isPaystackReference(reference)) {
+        response.redirect(303, "/?payment_result=invalid");
+        return;
+    }
+
+    try {
+        await verifyPaystackCheckout(reference);
+    } catch (error) {
+        console.error("Paystack callback verification could not complete:", error.message);
+    }
+
+    response.redirect(303, "/?payment_reference=" + encodeURIComponent(reference));
+});
+
+const paymentStatusLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    handler(request, response) {
+        sendApiError(response, 429, "Too many payment status checks. Please wait and try again.");
+    }
+});
+
+app.get("/api/payments/paystack/status", paymentStatusLimiter, async (request, response) => {
+    response.set("Cache-Control", "no-store");
+    const reference = cleanText(request.query.reference, 100);
+    if (!isPaystackReference(reference)) {
+        sendApiError(response, 400, "The payment reference is not valid.");
+        return;
+    }
+
+    const existing = database.prepare(
+        "SELECT * FROM checkout_orders WHERE payment_reference = ?"
+    ).get(reference);
+    if (!existing) {
+        sendApiError(response, 404, "The order was not found.");
+        return;
+    }
+
+    let status = publicCheckoutStatus(existing);
+    if (existing.status === "pending") {
+        status = await verifyPaystackCheckout(reference);
+    }
+    response.json(status);
+});
+
+app.post("/api/webhooks/paystack", async (request, response) => {
+    if (!verifyPaystackWebhook(request)) {
+        response.sendStatus(401);
+        return;
+    }
+
+    const event = request.body;
+    if (!isPlainObject(event) || event.event !== "charge.success") {
+        response.sendStatus(200);
+        return;
+    }
+
+    const reference = event.data && event.data.reference;
+    if (!isPaystackReference(reference)) {
+        response.sendStatus(200);
+        return;
+    }
+
+    try {
+        await verifyPaystackCheckout(reference);
+        response.sendStatus(200);
+    } catch (error) {
+        console.error("Paystack webhook verification could not complete:", error.message);
+        response.sendStatus(500);
+    }
+});
 app.use("/api", (request, response) => {
     sendApiError(response, 404, "API route not found.");
 });

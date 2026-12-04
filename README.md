@@ -15,7 +15,7 @@ Use Node.js 20 or newer.
 
 2. Install the project packages:
 
-       npm install
+       npm.cmd install
 
 3. Create the private environment file:
 
@@ -30,7 +30,7 @@ Use Node.js 20 or newer.
 
 4. Create the SQLite database and apply data/schema.sql:
 
-       npm run db:setup
+       npm.cmd run db:setup
 
    This creates data/house-of-zubby.sqlite if it does not exist. The server
    also applies the schema automatically when it starts.
@@ -47,7 +47,7 @@ temporary lines to .env:
 Use a password with at least 10 characters and no more than 72 UTF-8 bytes.
 Then run:
 
-       npm run create-admin
+       npm.cmd run create-admin
 
 The command hashes the password with bcrypt before saving it and does not print
 the password. It creates an admin account only when the database has no admin
@@ -57,7 +57,7 @@ or change a role.
 
 ## Start the storefront
 
-       npm start
+       npm.cmd start
 
 Open http://localhost:3000. Use the account icon to switch between **Create
 Account** and **Sign In**. New customers are signed in after registration.
@@ -65,7 +65,7 @@ Stop the server with Ctrl+C.
 
 For development auto-restart:
 
-       npm run dev
+       npm.cmd run dev
 
 ## Authentication API
 
@@ -102,5 +102,69 @@ to the address your hosting service requires.
   calculates prices from its product catalog. This does not collect payment.
 
 The quick-add buttons and shopping-bag panel continue using the browser's
-house-of-zubby-cart local-storage entry. Checkout and payment are not wired
-up yet.
+house-of-zubby-cart local-storage entry. Checkout sends only product IDs and
+quantities; the server looks up current prices in data/products.json and saves
+the order and line items in SQLite.
+
+## Paystack checkout
+
+1. Sign in to your Paystack dashboard and copy a **test secret key** from its
+   [API keys page](https://paystack.com/docs/developer-tools/api-keys/). Test
+   secret keys start with `sk_test_`. Add yours to the private `.env` file:
+
+       PAYSTACK_SECRET_KEY=your_test_secret_key
+
+   Do not add the key to browser JavaScript, Git, screenshots, or chat. The
+   server uses the key to initialize checkout and verify the result.
+
+2. Make sure `.env` contains the local callback address:
+
+       APP_BASE_URL=http://localhost:3000
+
+   The payment flow sends the shopper to Paystack's hosted checkout. Paystack
+   returns them to the storefront, and the server checks the transaction,
+   amount, and currency before recording it as paid. Amounts are sent in kobo.
+
+3. Restart the server after editing `.env`:
+
+       npm.cmd start
+
+   Use Paystack's [official test payment details](https://paystack.com/docs/payments/test-payments/).
+   Test mode does not take real money. Do not use a live key for local testing.
+
+The checkout form explains that Paystack charges the product subtotal only.
+Delivery fees are not included yet and must be confirmed separately before
+dispatch.
+
+### Webhook setup for a public site
+
+The callback verifies the transaction when the shopper returns. For dependable
+updates if they close the page, configure Paystack to send events to
+`https://your-public-site.example/api/webhooks/paystack`. The webhook must be
+reachable over HTTPS. Copy its signing secret from Paystack's Developers > API
+configuration into the private `.env` file as:
+
+    PAYSTACK_WEBHOOK_SECRET=your_webhook_signing_secret
+
+Restart the server after adding it. The webhook follows Paystack's [signature
+verification instructions](https://paystack.com/docs/payments/webhooks/), checks Paystack's signature
+against the original request bytes, rejects old/replayed signatures, and then
+verifies the transaction with Paystack before changing the order status. A
+local `localhost` address is not reachable by Paystack for webhooks; use a
+public HTTPS deployment or a secure HTTPS tunnel for development.
+
+### Payment endpoints
+
+- POST /api/payments/paystack/initialize — validate customer and delivery
+  details, calculate the product total from the server catalog, save an order,
+  and request a hosted checkout URL.
+- GET /api/payments/paystack/callback — verify the returned transaction and
+  send the shopper back to the store.
+- GET /api/payments/paystack/status?reference=... — return the saved payment
+  status for a high-entropy payment reference.
+- POST /api/webhooks/paystack — accept signed Paystack webhook events.
+
+Orders move to paid only if Paystack reports success and the amount and NGN
+currency match the saved order. A mismatch is held for review. The existing
+POST /api/orders endpoint remains available for its older pending-order JSON
+behavior; checkout uses the Paystack/SQLite flow above.

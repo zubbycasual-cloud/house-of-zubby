@@ -1175,7 +1175,8 @@ input:focus-visible {
     color: var(--bronze);
 }
 
-.utility-panel input {
+.utility-panel input,
+.utility-panel textarea {
     width: 100%;
     min-height: 48px;
     margin: 8px 0 16px;
@@ -1185,6 +1186,12 @@ input:focus-visible {
     background: var(--white);
     color: var(--black);
     outline-offset: 3px;
+}
+
+.utility-panel textarea {
+    min-height: 92px;
+    resize: vertical;
+    font: inherit;
 }
 
 .utility-panel label {
@@ -1217,6 +1224,36 @@ input:focus-visible {
 
 .panel-submit:hover {
     background: var(--bronze);
+}
+
+.checkout-form[hidden] {
+    display: none !important;
+}
+
+.panel-submit[hidden] {
+    display: none !important;
+}
+
+.checkout-form h3 {
+    margin: 18px 0 10px;
+    font-family: var(--heading-font);
+    font-size: 20px;
+    font-weight: 500;
+}
+
+.panel-secondary {
+    width: 100%;
+    min-height: 44px;
+    margin-top: 8px;
+    background: transparent;
+    color: var(--black);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+
+.panel-secondary:hover {
+    color: var(--bronze);
 }
 
 .panel-submit:disabled {

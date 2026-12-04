@@ -13,6 +13,13 @@ const searchPanel = document.getElementById("search-panel");
 const accountPanel = document.getElementById("account-panel");
 const cartPanel = document.getElementById("cart-panel");
 const allPanels = [searchPanel, accountPanel, cartPanel];
+const checkoutForm = document.getElementById("checkout-form");
+const checkoutNameInput = document.getElementById("checkout-name");
+const checkoutEmailInput = document.getElementById("checkout-email");
+const checkoutPhoneInput = document.getElementById("checkout-phone");
+const checkoutAddressInput = document.getElementById("checkout-address");
+const checkoutButton = document.getElementById("checkout-button");
+const checkoutStatus = document.getElementById("checkout-status");
 
 const cartStorageKey = "house-of-zubby-cart";
 const cartCounter = document.querySelector(".cart-count");
@@ -514,6 +521,12 @@ document.querySelectorAll("[data-auth-mode]").forEach((button) => {
 
 function showSignedInUser(user) {
     currentUser = user;
+    if (checkoutNameInput && !checkoutNameInput.value) {
+        checkoutNameInput.value = user.name;
+    }
+    if (checkoutEmailInput && !checkoutEmailInput.value) {
+        checkoutEmailInput.value = user.email;
+    }
     if (accountForm) accountForm.hidden = true;
     if (accountNameField) accountNameField.hidden = true;
     if (accountModeSwitch) accountModeSwitch.hidden = true;
@@ -641,19 +654,172 @@ accountLogout?.addEventListener("click", async () => {
     }
 });
 
-document.getElementById("checkout-button")?.addEventListener("click", () => {
-    const checkoutStatus = document.getElementById("checkout-status");
-    if (Object.keys(cart).length === 0) {
+function setCheckoutFormOpen(isOpen) {
+    if (checkoutForm) checkoutForm.hidden = !isOpen;
+    if (checkoutButton) checkoutButton.hidden = isOpen;
+    if (isOpen && currentUser) {
+        if (checkoutNameInput && !checkoutNameInput.value) {
+            checkoutNameInput.value = currentUser.name;
+        }
+        if (checkoutEmailInput && !checkoutEmailInput.value) {
+            checkoutEmailInput.value = currentUser.email;
+        }
+        checkoutNameInput?.focus();
+    }
+}
+
+checkoutButton?.addEventListener("click", () => {
+    const hasAvailableItems = Object.entries(cart).some(([productId, quantity]) =>
+        productById.has(productId) && Number(quantity) > 0
+    );
+    if (!hasAvailableItems) {
         if (checkoutStatus) checkoutStatus.textContent = "Your shopping bag is empty.";
-        alert("Your shopping bag is empty.");
         return;
     }
 
-    const message =
-        "Your cart is ready. Online checkout and payment integration are coming next.";
-    if (checkoutStatus) checkoutStatus.textContent = message;
-    alert(message);
+    if (checkoutStatus) checkoutStatus.textContent = "";
+    setCheckoutFormOpen(true);
 });
+
+document.getElementById("checkout-back-button")?.addEventListener("click", () => {
+    setCheckoutFormOpen(false);
+    if (checkoutStatus) checkoutStatus.textContent = "";
+    checkoutButton?.focus();
+});
+
+checkoutForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!checkoutForm.reportValidity()) return;
+
+    const payButton = document.getElementById("checkout-pay-button");
+    const items = Object.entries(cart)
+        .filter(([productId, quantity]) => productById.has(productId) && Number(quantity) > 0)
+        .map(([productId, quantity]) => ({ productId, quantity: Number(quantity) }));
+
+    if (items.length === 0) {
+        if (checkoutStatus) checkoutStatus.textContent = "Your shopping bag is empty.";
+        return;
+    }
+
+    if (payButton) payButton.disabled = true;
+    if (checkoutStatus) checkoutStatus.textContent = "Preparing your secure Paystack checkout…";
+
+    try {
+        const response = await fetch("/api/payments/paystack/initialize", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            cache: "no-store",
+            body: JSON.stringify({
+                customer: {
+                    name: checkoutNameInput?.value.trim() || "",
+                    email: checkoutEmailInput?.value.trim() || "",
+                    phone: checkoutPhoneInput?.value.trim() || "",
+                    address: checkoutAddressInput?.value.trim() || ""
+                },
+                items
+            })
+        });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(result.error || "We could not start checkout. Please try again.");
+        }
+        if (
+            typeof result.authorizationUrl !== "string" ||
+            !result.authorizationUrl.startsWith("https://checkout.paystack.com/")
+        ) {
+            throw new Error("Paystack did not return a valid secure checkout link.");
+        }
+        window.location.assign(result.authorizationUrl);
+    } catch (error) {
+        if (checkoutStatus) {
+            checkoutStatus.textContent = error.message || "We could not start checkout. Please try again.";
+        }
+        if (payButton) payButton.disabled = false;
+    }
+});
+
+async function fetchCheckoutStatus(reference) {
+    const response = await fetch(
+        "/api/payments/paystack/status?reference=" + encodeURIComponent(reference),
+        { credentials: "same-origin", cache: "no-store" }
+    );
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(result.error || "We could not check this payment yet.");
+    }
+    return result;
+}
+
+function removePaymentReturnFromAddressBar() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("payment_reference");
+    url.searchParams.delete("payment_result");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+}
+
+function removePaidItemsFromCart(order) {
+    const storageKey = "hoz-paid-order-" + order.reference;
+    try {
+        if (window.sessionStorage.getItem(storageKey) === "done") return;
+        for (const item of order.items || []) {
+            const currentQuantity = Number(cart[item.productId]) || 0;
+            const paidQuantity = Number(item.quantity) || 0;
+            const remaining = Math.max(0, currentQuantity - paidQuantity);
+            if (remaining > 0) cart[item.productId] = remaining;
+            else delete cart[item.productId];
+        }
+        window.sessionStorage.setItem(storageKey, "done");
+        saveCart();
+    } catch {
+        // Keep the paid order valid even if browser storage is unavailable.
+    }
+}
+
+async function handlePaymentReturn() {
+    const url = new URL(window.location.href);
+    const reference = url.searchParams.get("payment_reference");
+    const invalidResult = url.searchParams.get("payment_result") === "invalid";
+    if (!reference && !invalidResult) return;
+
+    openPanel(cartPanel);
+    setCheckoutFormOpen(false);
+
+    if (invalidResult) {
+        if (checkoutStatus) checkoutStatus.textContent = "We could not identify the payment. Your bag is still saved; please try checkout again.";
+        removePaymentReturnFromAddressBar();
+        return;
+    }
+
+    if (checkoutStatus) checkoutStatus.textContent = "Checking your payment with Paystack…";
+    try {
+        let order = await fetchCheckoutStatus(reference);
+        for (let attempt = 0; order.status === "pending" && attempt < 3; attempt += 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 2500));
+            order = await fetchCheckoutStatus(reference);
+        }
+
+        if (order.status === "paid") {
+            removePaidItemsFromCart(order);
+            if (checkoutStatus) {
+                checkoutStatus.textContent = "Payment confirmed. Your order has been recorded, and your shopping bag is updated.";
+            }
+            removePaymentReturnFromAddressBar();
+        } else if (order.status === "failed") {
+            if (checkoutStatus) checkoutStatus.textContent = "Payment was not completed. Your shopping bag is still saved, so you can try again.";
+            removePaymentReturnFromAddressBar();
+        } else if (order.status === "review") {
+            if (checkoutStatus) checkoutStatus.textContent = "Paystack needs to confirm a payment detail. Please contact House of Zubby before paying again.";
+            removePaymentReturnFromAddressBar();
+        } else if (checkoutStatus) {
+            checkoutStatus.textContent = "Your payment is still processing. Leave this page open or refresh in a moment to check again.";
+        }
+    } catch (error) {
+        if (checkoutStatus) {
+            checkoutStatus.textContent = error.message || "We could not check this payment yet. Refresh this page in a moment.";
+        }
+    }
+}
 
 rememberProductsFromPage();
 updateCartCounter();
@@ -661,3 +827,4 @@ renderCart();
 loadProducts();
 setAuthMode("login");
 refreshCurrentUser();
+handlePaymentReturn();

@@ -615,10 +615,32 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
                     <span>Subtotal</span>
                     <strong id="cart-subtotal">₦0</strong>
                 </div>
-                <p class="panel-hint">Delivery fees and final totals are confirmed at checkout.</p>
+                <p class="panel-hint">The amount charged now covers the items shown. Delivery fees will be confirmed separately before dispatch.</p>
                 <button type="button" id="checkout-button" class="panel-submit">
                     PROCEED TO CHECKOUT
                 </button>
+                <form id="checkout-form" class="checkout-form" hidden>
+                    <h3>Contact and delivery details</h3>
+                    <label for="checkout-name">Full name</label>
+                    <input type="text" id="checkout-name" name="name"
+                        autocomplete="name" minlength="2" maxlength="100" required>
+                    <label for="checkout-email">Email address</label>
+                    <input type="email" id="checkout-email" name="email"
+                        autocomplete="email" maxlength="254" required>
+                    <label for="checkout-phone">Phone number</label>
+                    <input type="tel" id="checkout-phone" name="phone"
+                        autocomplete="tel" minlength="7" maxlength="30" required>
+                    <label for="checkout-address">Delivery address</label>
+                    <textarea id="checkout-address" name="address" rows="3"
+                        autocomplete="street-address" minlength="5" maxlength="300" required></textarea>
+                    <p class="panel-hint">You’ll complete the secure payment on Paystack. Your card or bank details are never entered on this website.</p>
+                    <button type="submit" id="checkout-pay-button" class="panel-submit">
+                        CONTINUE TO PAYSTACK
+                    </button>
+                    <button type="button" id="checkout-back-button" class="panel-secondary">
+                        BACK TO SHOPPING BAG
+                    </button>
+                </form>
                 <p id="checkout-status" class="form-status" role="status" aria-live="polite"></p>
             </div>
         </section>
