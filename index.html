@@ -60,25 +60,30 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
 
             </nav>
 
-            <!-- HEADER ACTIONS -->
+            <!-- HEADER ACTIONS: Search, Account and Shopping Bag -->
             <div class="header-actions">
 
-                <button class="icon-btn search-btn" aria-label="Search">
+                <button type="button" class="icon-btn search-btn"
+                    id="search-open" aria-label="Open product search"
+                    aria-controls="search-panel" aria-expanded="false">
                     <i class="fa-solid fa-magnifying-glass"></i>
                 </button>
 
-                <a href="account.html" class="icon-btn" aria-label="My account">
+                <button type="button" class="icon-btn"
+                    id="account-open" aria-label="Open customer account"
+                    aria-controls="account-panel">
                     <i class="fa-regular fa-user"></i>
-                </a>
+                </button>
 
-                <a href="cart.html" class="icon-btn cart-btn" aria-label="Shopping bag">
+                <button type="button" class="icon-btn cart-btn"
+                    id="cart-open" aria-label="Open shopping bag"
+                    aria-controls="cart-panel">
                     <i class="fa-solid fa-bag-shopping"></i>
-                    <span class="cart-count">0</span>
-                </a>
+                    <span class="cart-count" aria-live="polite">0</span>
+                </button>
 
-                <button class="menu-toggle" id="menu-toggle"
-                    aria-label="Open navigation"
-                    aria-expanded="false">
+                <button type="button" class="menu-toggle" id="menu-toggle"
+                    aria-label="Open navigation" aria-expanded="false">
                     <i class="fa-solid fa-bars"></i>
                 </button>
 
@@ -94,7 +99,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
 
         <!-- HERO SECTION -->
         <section class="hero" id="home">
-            <img src="me.jpeg">
+            <img src="me.jpeg" alt="House of Zubby African fashion editorial">
 
             <div class="hero-overlay"></div>
 
@@ -180,7 +185,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
             <div class="intro-image">
                 <!-- Brand editorial image goes here -->
                 <div class="image-placeholder">
-                    <img src="mom.jpeg" >
+                    <img src="mom.jpeg" alt="African heritage and contemporary style">
                     <span>AFRICAN HERITAGE / MODERN STYLE</span>
                 </div>
             </div>
@@ -286,7 +291,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
             <div class="product-grid">
 
                 <!-- PRODUCT 1 -->
-                <article class="product-card">
+                <article class="product-card" data-product-id="heritage-ankara-set">
 
                     <a href="product.html" class="product-image">
                         <span class="product-tag">NEW ARRIVAL</span>
@@ -319,7 +324,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
 
 
                 <!-- PRODUCT 2 -->
-                <article class="product-card">
+                <article class="product-card" data-product-id="ankara-street-jacket">
 
                     <a href="product.html" class="product-image">
 
@@ -354,7 +359,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
 
 
                 <!-- PRODUCT 3 -->
-                <article class="product-card">
+                <article class="product-card" data-product-id="modern-classic-set">
 
                     <a href="product.html" class="product-image">
 
@@ -387,7 +392,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
 
 
                 <!-- PRODUCT 4 -->
-                <article class="product-card">
+                <article class="product-card" data-product-id="signature-heritage-wear">
 
                     <a href="product.html" class="product-image">
 
@@ -464,8 +469,7 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
         <section class="about-section section-padding" id="about">
 
             <div class="about-image">
-                <img src="babyn.jpg"
-                    >
+                <img src="babyn.jpg" alt="House of Zubby brand story">
                 <span>OUR HERITAGE / OUR FUTURE</span>
             </div>
 
@@ -530,79 +534,134 @@ href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.7.2/css/all.min.css"
 
             </form>
 
+            <p id="newsletter-status" role="status" aria-live="polite"></p>
+
+        </section>
+
+
+
+        <!-- SEARCH PANEL -->
+        <section class="utility-overlay" id="search-panel" role="dialog"
+            aria-modal="true" aria-labelledby="search-title" hidden>
+            <div class="utility-panel">
+                <button type="button" class="panel-close" data-close-panel
+                    aria-label="Close search">&times;</button>
+                <span class="section-label">FIND YOUR STYLE</span>
+                <h2 id="search-title">Search House of Zubby</h2>
+                <label class="visually-hidden" for="product-search">Search products</label>
+                <input type="search" id="product-search"
+                    placeholder="Search outfits or collections..."
+                    autocomplete="off">
+                <div id="search-results" class="search-results" aria-live="polite">
+                    <p class="panel-hint">Start typing to find a product.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- CUSTOMER ACCOUNT PANEL -->
+        <section class="utility-overlay" id="account-panel" role="dialog"
+            aria-modal="true" aria-labelledby="account-title" hidden>
+            <div class="utility-panel">
+                <button type="button" class="panel-close" data-close-panel
+                    aria-label="Close account">&times;</button>
+                <span class="section-label">YOUR HOUSE OF ZUBBY ACCOUNT</span>
+                <h2 id="account-title">Welcome Back</h2>
+                <p class="panel-hint" id="account-hint">Sign in to view your customer account, or create an account to get started.</p>
+
+                <div class="auth-mode-switch" id="auth-mode-switch"
+                    role="group" aria-label="Choose an account action">
+                    <button type="button" class="auth-mode-button"
+                        data-auth-mode="login" aria-pressed="true">Sign In</button>
+                    <button type="button" class="auth-mode-button"
+                        data-auth-mode="register" aria-pressed="false">Create Account</button>
+                </div>
+
+                <form id="account-form">
+                    <div id="account-name-field" hidden>
+                        <label for="account-name">Full name</label>
+                        <input type="text" id="account-name" name="name"
+                            placeholder="Your full name" autocomplete="name"
+                            minlength="2" maxlength="100">
+                    </div>
+                    <label for="account-email">Email address</label>
+                    <input type="email" id="account-email" name="email"
+                        placeholder="you@example.com" autocomplete="email"
+                        maxlength="254" required>
+                    <label for="account-password">Password</label>
+                    <input type="password" id="account-password" name="password"
+                        placeholder="At least 10 characters" autocomplete="current-password"
+                        minlength="10" maxlength="72" required>
+                    <button type="submit" id="account-submit" class="panel-submit">SIGN IN</button>
+                </form>
+
+                <div id="account-signed-in" hidden>
+                    <p class="panel-hint" id="account-user-details"></p>
+                    <button type="button" id="account-logout" class="panel-submit">SIGN OUT</button>
+                </div>
+                <p id="account-status" class="form-status" role="status" aria-live="polite"></p>
+            </div>
+        </section>
+
+        <!-- SHOPPING BAG PANEL -->
+        <section class="utility-overlay" id="cart-panel" role="dialog"
+            aria-modal="true" aria-labelledby="cart-title" hidden>
+            <div class="utility-panel cart-panel">
+                <button type="button" class="panel-close" data-close-panel
+                    aria-label="Close shopping bag">&times;</button>
+                <span class="section-label">YOUR SELECTION</span>
+                <h2 id="cart-title">Your Shopping Bag</h2>
+                <div id="cart-items" class="cart-items" aria-live="polite"></div>
+                <div class="cart-total">
+                    <span>Subtotal</span>
+                    <strong id="cart-subtotal">₦0</strong>
+                </div>
+                <p class="panel-hint">Delivery fees and final totals are confirmed at checkout.</p>
+                <button type="button" id="checkout-button" class="panel-submit">
+                    PROCEED TO CHECKOUT
+                </button>
+                <p id="checkout-status" class="form-status" role="status" aria-live="polite"></p>
+            </div>
         </section>
 
     </main>
 
 
-    <footer>
 
 
+    <!-- FOOTER -->
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <div class="footer-brand">
+                <a href="index.html" class="logo footer-logo">
+                    HOUSE OF <span>ZUBBY</span>
+                    <small>AFRICAN FASHION HOUSE</small>
+                </a>
+                <p>African roots. Modern expression.</p>
+            </div>
+            <div class="footer-socials">
+                <h3>FOLLOW HOUSE OF ZUBBY</h3>
+                <div class="social-links">
+                    <a href="https://instagram.com/" target="_blank"
+                        rel="noopener noreferrer" aria-label="Instagram">
+                        <i class="fa-brands fa-instagram"></i>
+                    </a>
+                    <a href="https://facebook.com/" target="_blank"
+                        rel="noopener noreferrer" aria-label="Facebook">
+                        <i class="fa-brands fa-facebook-f"></i>
+                    </a>
+                    <a href="https://tiktok.com/" target="_blank"
+                        rel="noopener noreferrer" aria-label="TikTok">
+                        <i class="fa-brands fa-tiktok"></i>
+                    </a>
+                </div>
+            </div>
+        </div>
+        <div class="footer-bottom">
+            <p>&copy; <span id="current-year"></span> House of Zubby. All rights reserved.</p>
+        </div>
     </footer>
 
-
-    <!-- JAVASCRIPT -->
+    <!-- Main site JavaScript -->
     <script src="js/main.js" defer></script>
-
 </body>
 </html>
-<!-- HOUSE OF ZUBBY SOCIAL MEDIA SECTION -->
-
-<div class="footer-socials">
-
-    <h3>FOLLOW HOUSE OF ZUBBY</h3>
-
-    <div class="social-links">
-
-        <!-- INSTAGRAM -->
-        <a href="https://instagram.com/YOUR_USERNAME"
-           target="_blank"
-           rel="noopener noreferrer"
-           aria-label="Instagram">
-            <i class="fa-brands fa-instagram"></i>
-        </a>
-
-        <!-- FACEBOOK -->
-        <a href="https://www.facebook.com/profile.php?id=61595203004561"
-           target="_blank"
-           rel="noopener noreferrer"
-           aria-label="Facebook">
-            <i class="fa-brands fa-facebook-f"></i>
-        </a>
-
-        <!-- TIKTOK -->
-        <a href="https://www.tiktok.com/@official_uncle.n?_r=1&_t=ZS-9Biz3ry9pg5"
-           target="_blank"
-           rel="noopener noreferrer"
-           aria-label="TikTok">
-            <i class="fa-brands fa-tiktok"></i>
-        </a>
-
-        <!-- X / TWITTER -->
-        <a href="https://x.com/kingsleya9261?s=11"
-           target="_blank"
-           rel="noopener noreferrer"
-           aria-label="X">
-            <i class="fa-brands fa-x-twitter"></i>
-        </a>
-
-        <!-- WHATSAPP -->
-        <a href="https://wa.me/+2348063167853"
-           target="_blank"
-           rel="noopener noreferrer"
-           aria-label="WhatsApp">
-            <i class="fa-brands fa-whatsapp"></i>
-        </a>
-
-        <!-- LINKEDIN -->
-        <a href="https://linkedin.com/in/YOUR_USERNAME"
-           target="_blank"
-           rel="noopener noreferrer"
-           aria-label="LinkedIn">
-            <i class="fa-brands fa-linkedin-in"></i>
-        </a>
-
-    </div>
-
-</div>
-

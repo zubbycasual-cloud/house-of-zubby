@@ -1,0 +1,42 @@
+[
+  {
+    "id": "heritage-ankara-set",
+    "name": "Heritage Ankara Set",
+    "category": "african-prints",
+    "categoryLabel": "ZUBBY ORIGINALS",
+    "unitPrice": 85000,
+    "tag": "NEW ARRIVAL",
+    "featured": true,
+    "active": true
+  },
+  {
+    "id": "ankara-street-jacket",
+    "name": "Ankara Street Jacket",
+    "category": "streetwear",
+    "categoryLabel": "ZUBBY STREET",
+    "unitPrice": 65000,
+    "tag": "BEST SELLER",
+    "featured": true,
+    "active": true
+  },
+  {
+    "id": "modern-classic-set",
+    "name": "Modern Classic Set",
+    "category": "ready-to-wear",
+    "categoryLabel": "READY TO WEAR",
+    "unitPrice": 72000,
+    "tag": "",
+    "featured": true,
+    "active": true
+  },
+  {
+    "id": "signature-heritage-wear",
+    "name": "Signature Heritage Wear",
+    "category": "african-luxury",
+    "categoryLabel": "AFRICAN LUXURY",
+    "unitPrice": 95000,
+    "tag": "LIMITED EDITION",
+    "featured": true,
+    "active": true
+  }
+]

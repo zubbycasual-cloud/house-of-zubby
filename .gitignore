@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/newsletter.json
+data/orders.json
+data/*.sqlite*
+data/*.db*
+*.tmp
+npm-debug.log*
