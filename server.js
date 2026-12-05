@@ -1,7 +1,8 @@
 /*
  * House of Zubby Express server.
- * Customer accounts and login sessions use SQLite. The existing product
- * catalog, newsletter signup, order record, and browser cart remain supported.
+ * Customer accounts, sessions, and Paystack checkout orders use PostgreSQL.
+ * The product catalog, newsletter signup, legacy order route, and browser cart
+ * remain supported.
  */
 require("dotenv").config({
     path: require("node:path").join(__dirname, ".env"),
@@ -15,10 +16,11 @@ const { randomBytes, randomUUID, createHmac, timingSafeEqual } = require("node:c
 const express = require("express");
 const session = require("express-session");
 const bcrypt = require("bcryptjs");
+const cors = require("cors");
 const helmet = require("helmet");
 const { rateLimit } = require("express-rate-limit");
-const { openDatabase, SQLiteSessionStore } = require("./database");
-
+const pool = require("./postgres");
+const PostgresSessionStore = require("./postgres-session-store");
 const PROJECT_DIR = __dirname;
 const DATA_DIR = path.join(PROJECT_DIR, "data");
 const PRODUCT_FILE = path.join(DATA_DIR, "products.json");
@@ -34,11 +36,25 @@ if (typeof SESSION_SECRET !== "string" || Buffer.byteLength(SESSION_SECRET, "utf
     throw new Error("Set SESSION_SECRET in .env to a random value of at least 32 characters.");
 }
 
-const database = openDatabase();
-const sessionStore = new SQLiteSessionStore(database);
+// Store Express login sessions in PostgreSQL.
+const sessionStore = new PostgresSessionStore();
 const app = express();
 const isProduction = process.env.NODE_ENV === "production";
 const pendingJsonWrites = new Map();
+const configuredOrigins = process.env.FRONTEND_ORIGINS ||
+    process.env.FRONTEND_ORIGIN ||
+    "https://houseofzubby.netlify.app";
+const allowedOrigins = new Set(
+    configuredOrigins.split(",")
+        .map((value) => {
+            try {
+                return new URL(value.trim()).origin;
+            } catch {
+                return "";
+            }
+        })
+        .filter(Boolean)
+);
 
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync(
     randomBytes(32).toString("hex"),
@@ -46,9 +62,18 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync(
 );
 
 app.disable("x-powered-by");
-if (process.env.TRUST_PROXY === "1") {
+if (process.env.TRUST_PROXY === "1" ||
+    (isProduction && process.env.TRUST_PROXY !== "0")) {
     app.set("trust proxy", 1);
 }
+
+// Allow only the configured storefront origins to read credentialed responses.
+app.use(cors({
+    origin(origin, callback) {
+        callback(null, Boolean(origin && allowedOrigins.has(origin)));
+    },
+    credentials: true
+}));
 
 app.use(helmet({
     contentSecurityPolicy: false,
@@ -67,38 +92,43 @@ app.use(session({
     cookie: {
         httpOnly: true,
         secure: isProduction,
-        sameSite: "lax",
+        sameSite: isProduction ? "none" : "lax",
         path: "/",
         maxAge: SESSION_MAX_AGE_MS
     }
 }));
 
-// Load the role from SQLite on every API call. The browser cannot choose a role.
-app.use("/api", (request, response, next) => {
+// Load the user's account and role from Supabase PostgreSQL.
+app.use("/api", async (request, response, next) => {
     if (!request.session || !request.session.userId) {
         request.user = null;
-        next();
-        return;
+        return next();
     }
 
     try {
-        const user = database.prepare(
-            "SELECT id, name, email, role, created_at FROM users WHERE id = ?"
-        ).get(request.session.userId);
+        const result = await pool.query(
+            `SELECT id, name, email, role, created_at
+             FROM users
+             WHERE id = $1`,
+            [request.session.userId]
+        );
+
+        const user = result.rows[0];
 
         if (!user) {
             request.user = null;
             request.session.destroy(() => {});
-            next();
-            return;
+            return next();
         }
 
         request.user = toPublicUser(user);
         next();
+
     } catch (error) {
         next(error);
     }
 });
+
 
 class HttpError extends Error {
     constructor(statusCode, message) {
@@ -230,11 +260,12 @@ authRouter.post("/register", authLimiter, async (request, response) => {
         );
         return;
     }
+    const existing = await pool.query(
+        "SELECT id FROM users WHERE LOWER(email) = LOWER($1)",
+        [email]
+    );
 
-    const existing = database.prepare(
-        "SELECT id FROM users WHERE email = ?"
-    ).get(email);
-    if (existing) {
+    if (existing.rows.length > 0) {
         sendApiError(response, 409, "An account with that email already exists.");
         return;
     }
@@ -244,15 +275,18 @@ authRouter.post("/register", authLimiter, async (request, response) => {
     const createdAt = new Date().toISOString();
 
     try {
-        database.prepare(
-            "INSERT INTO users (id, name, email, password_hash, role, created_at) " +
-            "VALUES (?, ?, ?, ?, ?, ?)"
-        ).run(userId, name, email, passwordHash, "customer", createdAt);
+        await pool.query(
+            `INSERT INTO users
+            (id, name, email, password_hash, role, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6)`,
+            [userId, name, email, passwordHash, "customer", createdAt]
+        );
     } catch (error) {
-        if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+        if (error.code === "23505") {
             sendApiError(response, 409, "An account with that email already exists.");
             return;
         }
+
         throw error;
     }
 
@@ -279,10 +313,14 @@ authRouter.post("/login", authLimiter, async (request, response) => {
         sendApiError(response, 401, "Email or password is incorrect.");
         return;
     }
+    const loginResult = await pool.query(
+        `SELECT id, name, email, password_hash, role, created_at
+         FROM users
+         WHERE LOWER(email) = LOWER($1)`,
+        [email]
+    );
 
-    const user = database.prepare(
-        "SELECT id, name, email, password_hash, role, created_at FROM users WHERE email = ?"
-    ).get(email);
+    const user = loginResult.rows[0] || null;
 
     const passwordCanBeChecked =
         Buffer.byteLength(password, "utf8") <= PASSWORD_MAX_BYTES &&
@@ -305,7 +343,7 @@ authRouter.post("/logout", (request, response, next) => {
     const cookieOptions = {
         httpOnly: true,
         secure: isProduction,
-        sameSite: "lax",
+        sameSite: isProduction ? "none" : "lax",
         path: "/"
     };
 
@@ -641,6 +679,84 @@ function isPaystackReference(value) {
     return typeof value === "string" && /^hoz-[a-f0-9]{48}$/.test(value);
 }
 
+async function createCheckoutOrder(order, reference, createdAt) {
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await client.query(
+            `INSERT INTO checkout_orders
+             (id, user_id, customer_name, customer_email, customer_phone,
+              delivery_address, amount_kobo, currency, status,
+              payment_reference, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+            [
+                order.id,
+                order.userId,
+                order.customerName,
+                order.customerEmail,
+                order.customerPhone,
+                order.deliveryAddress,
+                order.amountKobo,
+                order.currency,
+                "initializing",
+                reference,
+                createdAt
+            ]
+        );
+
+        for (const item of order.items) {
+            await client.query(
+                `INSERT INTO checkout_order_items
+                 (order_id, product_id, product_name, quantity,
+                  unit_price_naira, line_total_kobo)
+                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                [
+                    order.id,
+                    item.productId,
+                    item.productName,
+                    item.quantity,
+                    item.unitPriceNaira,
+                    item.lineTotalKobo
+                ]
+            );
+        }
+
+        await client.query("COMMIT");
+    } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+    } finally {
+        client.release();
+    }
+}
+
+async function getCheckoutOrderByReference(reference) {
+    const result = await pool.query(
+        "SELECT * FROM checkout_orders WHERE payment_reference = $1",
+        [reference]
+    );
+    return result.rows[0] || null;
+}
+
+async function publicCheckoutStatus(order) {
+    const result = await pool.query(
+        `SELECT product_id AS "productId", quantity
+         FROM checkout_order_items
+         WHERE order_id = $1
+         ORDER BY product_id`,
+        [order.id]
+    );
+
+    return {
+        orderId: order.id,
+        reference: order.payment_reference,
+        status: order.status,
+        currency: order.currency,
+        amountKobo: Number(order.amount_kobo),
+        items: result.rows
+    };
+}
+
 async function initializePaystackCheckout(user, body) {
     if (user && user.role !== "admin" && user.role !== "customer") {
         throw new HttpError(403, "This account cannot start checkout.");
@@ -653,43 +769,7 @@ async function initializePaystackCheckout(user, body) {
     const reference = "hoz-" + randomBytes(24).toString("hex");
     const createdAt = new Date().toISOString();
 
-    const insertOrder = database.prepare(
-        "INSERT INTO checkout_orders " +
-        "(id, user_id, customer_name, customer_email, customer_phone, delivery_address, " +
-        "amount_kobo, currency, status, payment_reference, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-    );
-    const insertItem = database.prepare(
-        "INSERT INTO checkout_order_items " +
-        "(order_id, product_id, product_name, quantity, unit_price_naira, line_total_kobo) " +
-        "VALUES (?, ?, ?, ?, ?, ?)"
-    );
-
-    database.transaction(() => {
-        insertOrder.run(
-            order.id,
-            order.userId,
-            order.customerName,
-            order.customerEmail,
-            order.customerPhone,
-            order.deliveryAddress,
-            order.amountKobo,
-            order.currency,
-            "initializing",
-            reference,
-            createdAt
-        );
-        for (const item of order.items) {
-            insertItem.run(
-                order.id,
-                item.productId,
-                item.productName,
-                item.quantity,
-                item.unitPriceNaira,
-                item.lineTotalKobo
-            );
-        }
-    })();
+    await createCheckoutOrder(order, reference, createdAt);
 
     try {
         const providerData = await callPaystack("/transaction/initialize", {
@@ -700,7 +780,7 @@ async function initializePaystackCheckout(user, body) {
                 currency: order.currency,
                 reference,
                 callback_url: callbackUrl,
-                metadata: JSON.stringify({ order_id: order.id })
+                metadata: { order_id: order.id }
             })
         });
 
@@ -713,9 +793,12 @@ async function initializePaystackCheckout(user, body) {
             throw new HttpError(502, "Paystack returned an invalid checkout link.");
         }
 
-        database.prepare(
-            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status = ?"
-        ).run("pending", order.id, "initializing");
+        await pool.query(
+            `UPDATE checkout_orders
+             SET status = $1
+             WHERE id = $2 AND status = $3`,
+            ["pending", order.id, "initializing"]
+        );
 
         return {
             orderId: order.id,
@@ -723,26 +806,23 @@ async function initializePaystackCheckout(user, body) {
             authorizationUrl: providerData.authorization_url
         };
     } catch (error) {
-        database.prepare(
-            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status = ?"
-        ).run("initialization_failed", order.id, "initializing");
+        await pool.query(
+            `UPDATE checkout_orders
+             SET status = $1
+             WHERE id = $2 AND status = $3`,
+            ["initialization_failed", order.id, "initializing"]
+        ).catch((databaseError) => {
+            console.error("Could not update failed checkout:", databaseError.message);
+        });
         throw error;
     }
 }
 
-function publicCheckoutStatus(order) {
-    const items = database.prepare(
-        "SELECT product_id AS productId, quantity FROM checkout_order_items WHERE order_id = ?"
-    ).all(order.id);
-
-    return {
-        orderId: order.id,
-        reference: order.payment_reference,
-        status: order.status,
-        currency: order.currency,
-        amountKobo: order.amount_kobo,
-        items
-    };
+function getPaidAt(value) {
+    const parsed = value ? new Date(value) : null;
+    return parsed && Number.isFinite(parsed.getTime())
+        ? parsed.toISOString()
+        : new Date().toISOString();
 }
 
 async function verifyPaystackCheckout(reference) {
@@ -750,13 +830,10 @@ async function verifyPaystackCheckout(reference) {
         throw new HttpError(400, "The payment reference is not valid.");
     }
 
-    const order = database.prepare(
-        "SELECT * FROM checkout_orders WHERE payment_reference = ?"
-    ).get(reference);
+    const order = await getCheckoutOrderByReference(reference);
     if (!order) throw new HttpError(404, "The order was not found.");
 
-    if (order.status === "paid" || order.status === "review" ||
-        order.status === "failed" || order.status === "initialization_failed") {
+    if (["paid", "review", "failed", "initialization_failed"].includes(order.status)) {
         return publicCheckoutStatus(order);
     }
 
@@ -766,39 +843,71 @@ async function verifyPaystackCheckout(reference) {
     );
 
     if (!providerData || providerData.reference !== reference) {
-        database.prepare(
-            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status != ?"
-        ).run("review", order.id, "paid");
-        return publicCheckoutStatus(
-            database.prepare("SELECT * FROM checkout_orders WHERE id = ?").get(order.id)
+        await pool.query(
+            `UPDATE checkout_orders
+             SET status = $1
+             WHERE id = $2 AND status NOT IN ($3, $4)`,
+            ["review", order.id, "paid", "review"]
+        );
+    } else if (providerData.status === "success") {
+        const amountMatches = Number(providerData.amount) === Number(order.amount_kobo);
+        const currencyMatches = providerData.currency === order.currency;
+        const transactionId = providerData.id == null ? null : String(providerData.id);
+
+        if (!amountMatches || !currencyMatches) {
+            await pool.query(
+                `UPDATE checkout_orders
+                 SET status = $1, provider_transaction_id = $2
+                 WHERE id = $3 AND status NOT IN ($4, $5)`,
+                ["review", transactionId, order.id, "paid", "review"]
+            );
+        } else {
+            await pool.query(
+                `UPDATE checkout_orders
+                 SET status = $1, provider_transaction_id = $2, paid_at = $3
+                 WHERE id = $4 AND status NOT IN ($5, $6)`,
+                ["paid", transactionId, getPaidAt(providerData.paid_at), order.id, "paid", "review"]
+            );
+        }
+    } else if (["failed", "abandoned", "reversed"].includes(providerData.status)) {
+        await pool.query(
+            `UPDATE checkout_orders
+             SET status = $1
+             WHERE id = $2 AND status NOT IN ($3, $4)`,
+            ["failed", order.id, "paid", "review"]
         );
     }
 
-    if (providerData.status === "success") {
-        const amountMatches = Number(providerData.amount) === order.amount_kobo;
-        const currencyMatches = providerData.currency === order.currency;
+    const updatedOrder = await getCheckoutOrderByReference(reference);
+    return publicCheckoutStatus(updatedOrder);
+}
 
-        if (!amountMatches || !currencyMatches) {
-            database.prepare(
-                "UPDATE checkout_orders SET status = ?, provider_transaction_id = ? " +
-                "WHERE id = ? AND status != ?"
-            ).run("review", String(providerData.id || ""), order.id, "paid");
-        } else {
-            database.prepare(
-                "UPDATE checkout_orders SET status = ?, provider_transaction_id = ?, paid_at = ? " +
-                "WHERE id = ? AND status != ?"
-            ).run("paid", String(providerData.id), new Date().toISOString(), order.id, "paid");
-        }
-    } else if (["failed", "abandoned", "reversed"].includes(providerData.status)) {
-        database.prepare(
-            "UPDATE checkout_orders SET status = ? WHERE id = ? AND status NOT IN (?, ?)"
-        ).run("failed", order.id, "paid", "review");
+async function recordPaystackWebhook(data) {
+    if (!isPlainObject(data) || !isPaystackReference(data.reference)) return;
+
+    const order = await getCheckoutOrderByReference(data.reference);
+    if (!order || ["paid", "review"].includes(order.status)) return;
+
+    const transactionId = data.id == null ? null : String(data.id);
+    const amountMatches = Number(data.amount) === Number(order.amount_kobo);
+    const currencyMatches = data.currency === order.currency;
+
+    if (!amountMatches || !currencyMatches) {
+        await pool.query(
+            `UPDATE checkout_orders
+             SET status = $1, provider_transaction_id = $2
+             WHERE id = $3 AND status NOT IN ($4, $5)`,
+            ["review", transactionId, order.id, "paid", "review"]
+        );
+        return;
     }
 
-    const updatedOrder = database.prepare(
-        "SELECT * FROM checkout_orders WHERE id = ?"
-    ).get(order.id);
-    return publicCheckoutStatus(updatedOrder);
+    await pool.query(
+        `UPDATE checkout_orders
+         SET status = $1, provider_transaction_id = $2, paid_at = $3
+         WHERE id = $4 AND status NOT IN ($5, $6)`,
+        ["paid", transactionId, getPaidAt(data.paid_at), order.id, "paid", "review"]
+    );
 }
 
 function safeEqualBuffers(left, right) {
@@ -959,16 +1068,14 @@ app.get("/api/payments/paystack/status", paymentStatusLimiter, async (request, r
         return;
     }
 
-    const existing = database.prepare(
-        "SELECT * FROM checkout_orders WHERE payment_reference = ?"
-    ).get(reference);
+    const existing = await getCheckoutOrderByReference(reference);
     if (!existing) {
         sendApiError(response, 404, "The order was not found.");
         return;
     }
 
-    let status = publicCheckoutStatus(existing);
-    if (existing.status === "pending") {
+    let status = await publicCheckoutStatus(existing);
+    if (existing.status === "pending" || existing.status === "initializing") {
         status = await verifyPaystackCheckout(reference);
     }
     response.json(status);
@@ -986,14 +1093,15 @@ app.post("/api/webhooks/paystack", async (request, response) => {
         return;
     }
 
-    const reference = event.data && event.data.reference;
-    if (!isPaystackReference(reference)) {
+    if (!isPlainObject(event.data) || !isPaystackReference(event.data.reference)) {
         response.sendStatus(200);
         return;
     }
 
     try {
-        await verifyPaystackCheckout(reference);
+        if (event.data.status === "success") {
+            await recordPaystackWebhook(event.data);
+        }
         response.sendStatus(200);
     } catch (error) {
         console.error("Paystack webhook verification could not complete:", error.message);
@@ -1096,9 +1204,11 @@ app.use((error, request, response, next) => {
     );
 });
 
-function startServer() {
+async function startServer() {
+    await pool.setupPostgresDatabase();
+
     const port = Number(process.env.PORT || 3000);
-    const host = process.env.HOST || "127.0.0.1";
+    const host = "0.0.0.0";
 
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error("PORT must be a number from 1 to 65535.");
@@ -1114,8 +1224,9 @@ function startServer() {
         isShuttingDown = true;
         server.close(() => {
             sessionStore.close();
-            database.close();
-            process.exit(0);
+            pool.end().catch((error) => {
+                console.error("Could not close the PostgreSQL pool:", error.message);
+            });
         });
     };
 
@@ -1125,7 +1236,10 @@ function startServer() {
 }
 
 if (require.main === module) {
-    startServer();
+    startServer().catch((error) => {
+        console.error("Server startup failed:", error.message);
+        process.exitCode = 1;
+    });
 }
 
-module.exports = { app, database, startServer };
+module.exports = { app, startServer };

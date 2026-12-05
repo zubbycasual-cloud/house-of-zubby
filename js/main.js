@@ -130,9 +130,9 @@ function rememberProductsFromPage() {
 
 async function loadProducts() {
     try {
-        const response = await fetch("/api/products?featured=true", {
-            credentials: "same-origin"
-        });
+      const response = await fetch("/api/products?featured=true", {
+    credentials: "include"
+});
         if (!response.ok) throw new Error("Product API returned " + response.status);
         const result = await response.json();
         if (Array.isArray(result.products)) {
@@ -559,10 +559,10 @@ function showSignedOut() {
 async function refreshCurrentUser() {
     if (!accountStatus) return;
     try {
-        const response = await fetch("/api/auth/me", {
-            credentials: "same-origin",
-            cache: "no-store"
-        });
+       const response = await fetch("/api/auth/me", {
+    credentials: "include",
+    cache: "no-store"
+});
         if (!response.ok) throw new Error("We could not check your account.");
         const result = await response.json();
         if (result.user) {
@@ -580,7 +580,7 @@ async function postAuthRequest(url, values) {
     const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        credentials: "same-origin",
+      credentials: "include",
         cache: "no-store",
         body: JSON.stringify(values || {})
     });
@@ -707,8 +707,9 @@ checkoutForm?.addEventListener("submit", async (event) => {
     try {
         const response = await fetch("/api/payments/paystack/initialize", {
             method: "POST",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
+            credentials: "include",
             cache: "no-store",
             body: JSON.stringify({
                 customer: {

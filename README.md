@@ -1,9 +1,10 @@
 # House of Zubby
 
-The storefront is served by Node.js and Express. Customer accounts and signed-in
-sessions are stored in SQLite. Product data stays in data/products.json, while
-the existing newsletter and pending-order routes continue saving JSON files.
-The browser shopping bag remains in local storage.
+The storefront is served by Node.js and Express. Customer accounts, signed-in
+sessions, and Paystack checkout orders are stored in PostgreSQL. Product data
+stays in data/products.json. Newsletter signups and the legacy pending-order
+route continue saving JSON files. The browser shopping bag remains in local
+storage.
 
 ## First-time setup (Windows / PowerShell)
 
@@ -21,19 +22,21 @@ Use Node.js 20 or newer.
 
        Copy-Item .env.example .env
 
-   Generate a random session secret:
+   Set `DATABASE_URL` to your private PostgreSQL connection string. Then
+   generate a random session secret:
 
        node -e "process.stdout.write(require('node:crypto').randomBytes(48).toString('hex'))"
 
    Open .env and replace the SESSION_SECRET placeholder with the generated
    value. Keep .env private; it is excluded from Git.
 
-4. Create the SQLite database and apply data/schema.sql:
+4. Apply the PostgreSQL schema:
 
        npm.cmd run db:setup
 
-   This creates data/house-of-zubby.sqlite if it does not exist. The server
-   also applies the schema automatically when it starts.
+   The server also applies the PostgreSQL schema automatically when it starts.
+   Use `npm.cmd run db:setup:sqlite` only when preparing a legacy SQLite
+   database for migration.
 
 ## Create the first admin account
 
@@ -49,8 +52,8 @@ Then run:
 
        npm.cmd run create-admin
 
-The command hashes the password with bcrypt before saving it and does not print
-the password. It creates an admin account only when the database has no admin
+The command hashes the password with bcrypt before saving it in PostgreSQL and
+does not print the password. It creates an admin account only when the database has no admin
 already. Remove the three ADMIN_... lines from .env after the command
 succeeds. Public registration always creates a customer account and cannot set
 or change a role.
@@ -79,15 +82,15 @@ All account routes use JSON requests and return JSON responses.
 
 Passwords are bcrypt-hashed. Emails are normalized and unique. The API checks
 name, email, and password lengths on the server, limits repeated sign-in and
-registration attempts, uses parameterized SQLite queries, and never returns
-password hashes. Sessions are saved in SQLite, expire after seven days, and
-use an HttpOnly, SameSite=Lax cookie. The cookie is Secure when NODE_ENV is
-production.
+registration attempts, uses parameterized PostgreSQL queries, and never returns
+password hashes. Sessions are saved in PostgreSQL, expire after seven days,
+and use an HttpOnly cookie. Production uses Secure and SameSite=None cookies
+for the configured cross-origin storefront.
 
-For production behind an HTTPS reverse proxy, set a strong SESSION_SECRET,
-set NODE_ENV=production, and set TRUST_PROXY=1 only when requests pass
-through a trusted proxy that provides the original HTTPS protocol. Set HOST
-to the address your hosting service requires.
+For Render, set `NODE_ENV=production`, `TRUST_PROXY=1`, a strong
+`SESSION_SECRET`, `DATABASE_URL`, and `APP_BASE_URL` to the public Render URL.
+Set `FRONTEND_ORIGINS` to the exact frontend origin or comma-separated list of
+origins. Render provides `PORT`; the server binds to `0.0.0.0` automatically.
 
 ## Existing storefront routes
 
@@ -104,7 +107,19 @@ to the address your hosting service requires.
 The quick-add buttons and shopping-bag panel continue using the browser's
 house-of-zubby-cart local-storage entry. Checkout sends only product IDs and
 quantities; the server looks up current prices in data/products.json and saves
-the order and line items in SQLite.
+the order and line items in PostgreSQL.
+
+### Moving existing SQLite accounts and orders
+
+The migration script reads the protected backup at
+`data/house-of-zubby-migration-backup.sqlite` and copies user accounts and
+Paystack checkout orders into the PostgreSQL database in `DATABASE_URL`:
+
+       npm.cmd run db:migrate:sqlite-to-postgres
+
+It can be rerun for the same backup. Sessions are not migrated, so customers
+will need to sign in again. The newsletter and legacy pending-order JSON files
+remain unchanged.
 
 ## Paystack checkout
 
@@ -147,9 +162,11 @@ configuration into the private `.env` file as:
     PAYSTACK_WEBHOOK_SECRET=your_webhook_signing_secret
 
 Restart the server after adding it. The webhook follows Paystack's [signature
-verification instructions](https://paystack.com/docs/payments/webhooks/), checks Paystack's signature
-against the original request bytes, rejects old/replayed signatures, and then
-verifies the transaction with Paystack before changing the order status. A
+verification instructions](https://paystack.com/docs/payments/webhooks/), checks
+the signature against the original request bytes, rejects old/replayed signed
+events, and checks the signed amount and currency before changing order status.
+It accepts both the current timestamped signature and the legacy signature
+while Paystack still sends it. A
 local `localhost` address is not reachable by Paystack for webhooks; use a
 public HTTPS deployment or a secure HTTPS tunnel for development.
 
@@ -167,4 +184,4 @@ public HTTPS deployment or a secure HTTPS tunnel for development.
 Orders move to paid only if Paystack reports success and the amount and NGN
 currency match the saved order. A mismatch is held for review. The existing
 POST /api/orders endpoint remains available for its older pending-order JSON
-behavior; checkout uses the Paystack/SQLite flow above.
+behavior; checkout uses the Paystack/PostgreSQL flow above.

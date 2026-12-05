@@ -1,8 +1,11 @@
-require("dotenv").config({ path: require("node:path").join(__dirname, "..", ".env"), quiet: true });
+require("dotenv").config({
+    path: require("node:path").join(__dirname, "..", ".env"),
+    quiet: true
+});
 
 const { randomUUID } = require("node:crypto");
 const bcrypt = require("bcryptjs");
-const { openDatabase } = require("../database");
+const pool = require("../postgres");
 
 function fail(message) {
     console.error(message);
@@ -22,63 +25,60 @@ async function createInitialAdmin() {
         fail("Set ADMIN_NAME to the administrator's name (2 to 100 characters).");
         return;
     }
-
     if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         fail("Set ADMIN_EMAIL to a valid email address.");
         return;
     }
 
     const passwordBytes = Buffer.byteLength(password, "utf8");
-    if (Array.from(password).length < 10 || passwordBytes > 72) {
+    if (
+        Array.from(password).length < 10 ||
+        passwordBytes > 72 ||
+        password.includes("\u0000")
+    ) {
         fail("Set ADMIN_PASSWORD to at least 10 characters and no more than 72 UTF-8 bytes.");
         return;
     }
 
-    const database = openDatabase();
-    try {
-        const existingAdmin = database
-            .prepare("SELECT id FROM users WHERE role = ? LIMIT 1")
-            .get("admin");
+    await pool.setupPostgresDatabase();
 
-        if (existingAdmin) {
-            fail("An admin account already exists. No changes were made.");
+    const existingAdmin = await pool.query(
+        "SELECT id FROM users WHERE role = $1 LIMIT 1",
+        ["admin"]
+    );
+    if (existingAdmin.rows.length > 0) {
+        fail("An admin account already exists. No changes were made.");
+        return;
+    }
+
+    const passwordHash = await bcrypt.hash(password, 12);
+    try {
+        await pool.query(
+            `INSERT INTO users (id, name, email, password_hash, role, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)`,
+            [randomUUID(), name, email, passwordHash, "admin", new Date().toISOString()]
+        );
+    } catch (error) {
+        if (error.code === "23505") {
+            const adminNowExists = await pool.query(
+                "SELECT id FROM users WHERE role = $1 LIMIT 1",
+                ["admin"]
+            );
+            fail(adminNowExists.rows.length > 0
+                ? "An admin account already exists. No changes were made."
+                : "That email is already in use. Choose a different ADMIN_EMAIL.");
             return;
         }
-
-        const passwordHash = await bcrypt.hash(password, 12);
-        try {
-            database.prepare(
-                "INSERT INTO users (id, name, email, password_hash, role, created_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?)"
-            ).run(
-                randomUUID(),
-                name,
-                email,
-                passwordHash,
-                "admin",
-                new Date().toISOString()
-            );
-        } catch (error) {
-            if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
-                const adminNowExists = database
-                    .prepare("SELECT id FROM users WHERE role = ? LIMIT 1")
-                    .get("admin");
-                fail(adminNowExists
-                    ? "An admin account already exists. No changes were made."
-                    : "That email is already in use. Choose a different ADMIN_EMAIL.");
-                return;
-            }
-            throw error;
-        }
-
-        console.log("Initial admin account created.");
-        console.log("The password was not displayed.");
-    } finally {
-        database.close();
+        throw error;
     }
+
+    console.log("Initial admin account created in PostgreSQL.");
+    console.log("The password was not displayed.");
 }
 
-createInitialAdmin().catch((error) => {
-    console.error("Admin setup failed:", error.message);
-    process.exitCode = 1;
-});
+createInitialAdmin()
+    .catch((error) => {
+        console.error("Admin setup failed:", error.message);
+        process.exitCode = 1;
+    })
+    .finally(() => pool.end());
