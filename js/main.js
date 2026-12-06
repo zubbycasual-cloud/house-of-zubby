@@ -1,12 +1,44 @@
+
 /* =========================================
    HOUSE OF ZUBBY - STOREFRONT INTERACTIONS
-   
-========================================= */
-// House of Zubby backend API
+   ========================================= */
+
+// =========================================
+// 1. BACKEND API CONFIGURATION
+// =========================================
+
 const API_BASE_URL = "https://house-of-zubby.onrender.com";
+
+async function apiRequest(endpoint, options = {}) {
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+        ...options,
+        credentials: "include",
+        cache: "no-store",
+        headers: {
+            ...(options.body ? { "Content-Type": "application/json" } : {}),
+            ...options.headers
+        }
+    });
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+        throw new Error(
+            result.error || result.message || `Request failed (${response.status})`
+        );
+    }
+
+    return result;
+}
+
+// =========================================
+// 2. HTML ELEMENTS
+// =========================================
+
 const menuToggle = document.getElementById("menu-toggle");
 const navbar = document.getElementById("navbar");
 const header = document.getElementById("header");
+
 const searchOpen = document.getElementById("search-open");
 const accountOpen = document.getElementById("account-open");
 const cartOpen = document.getElementById("cart-open");
@@ -14,24 +46,40 @@ const cartOpen = document.getElementById("cart-open");
 const searchPanel = document.getElementById("search-panel");
 const accountPanel = document.getElementById("account-panel");
 const cartPanel = document.getElementById("cart-panel");
+
 const allPanels = [searchPanel, accountPanel, cartPanel];
+
+const cartStorageKey = "house-of-zubby-cart";
+const cartCounter = document.querySelector(".cart-count");
+
+const productCards = Array.from(
+    document.querySelectorAll(".product-card")
+);
+
+const productById = new Map();
+
 const checkoutForm = document.getElementById("checkout-form");
+const checkoutButton = document.getElementById("checkout-button");
+const checkoutStatus = document.getElementById("checkout-status");
+
 const checkoutNameInput = document.getElementById("checkout-name");
 const checkoutEmailInput = document.getElementById("checkout-email");
 const checkoutPhoneInput = document.getElementById("checkout-phone");
 const checkoutAddressInput = document.getElementById("checkout-address");
-const checkoutButton = document.getElementById("checkout-button");
-const checkoutStatus = document.getElementById("checkout-status");
 
-const cartStorageKey = "house-of-zubby-cart";
-const cartCounter = document.querySelector(".cart-count");
-const productCards = Array.from(document.querySelectorAll(".product-card"));
-const productById = new Map();
+// =========================================
+// 3. CART STORAGE
+// =========================================
 
 function readCart() {
     try {
-        const saved = JSON.parse(localStorage.getItem(cartStorageKey) || "{}");
-        if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+        const saved = JSON.parse(
+            localStorage.getItem(cartStorageKey) || "{}"
+        );
+
+        if (!saved || typeof saved !== "object" || Array.isArray(saved)) {
+            return {};
+        }
 
         return Object.fromEntries(
             Object.entries(saved)
@@ -40,7 +88,10 @@ function readCart() {
                     Number.isInteger(Number(quantity)) &&
                     Number(quantity) > 0
                 )
-                .map(([id, quantity]) => [id, Math.min(99, Number(quantity))])
+                .map(([id, quantity]) => [
+                    id,
+                    Math.min(99, Number(quantity))
+                ])
         );
     } catch {
         return {};
@@ -49,6 +100,7 @@ function readCart() {
 
 let cart = readCart();
 
+// Format prices in Nigerian Naira.
 function formatPrice(amount) {
     return new Intl.NumberFormat("en-NG", {
         style: "currency",
@@ -57,38 +109,49 @@ function formatPrice(amount) {
     }).format(amount);
 }
 
+// Update the cart quantity displayed in the header.
 function updateCartCounter() {
     if (!cartCounter) return;
+
     const count = Object.values(cart).reduce(
-        (total, quantity) => total + (Number(quantity) || 0),
+        (total, quantity) => total + Number(quantity || 0),
         0
     );
+
     cartCounter.textContent = String(count);
 }
+
+// =========================================
+// 4. PRODUCT MANAGEMENT
+// =========================================
 
 function rememberProduct(product) {
     if (
         !product ||
-        typeof product.id !== "string" ||
+        product.id === undefined ||
+        product.id === null ||
         typeof product.name !== "string" ||
-        !Number.isFinite(Number(product.unitPrice))
+        !Number.isFinite(Number(product.unitPrice)) ||
+        Number(product.unitPrice) <= 0
     ) {
         return;
     }
 
     const normalized = {
-        id: product.id,
+        id: String(product.id),
         name: product.name,
         category: product.category || "",
-        categoryLabel: product.categoryLabel || "",
+        categoryLabel: product.categoryLabel || product.category || "",
         unitPrice: Number(product.unitPrice),
         tag: product.tag || ""
     };
+
     productById.set(normalized.id, normalized);
 
     const card = productCards.find(
-        (entry) => entry.dataset.productId === normalized.id
+        entry => entry.dataset.productId === normalized.id
     );
+
     if (!card) return;
 
     const category = card.querySelector(".product-category");
@@ -100,6 +163,7 @@ function rememberProduct(product) {
     if (category) category.textContent = normalized.categoryLabel;
     if (name) name.textContent = normalized.name;
     if (price) price.textContent = formatPrice(normalized.unitPrice);
+
     if (tag) {
         if (normalized.tag) {
             tag.textContent = normalized.tag;
@@ -107,75 +171,125 @@ function rememberProduct(product) {
             tag.remove();
         }
     }
+
     if (addButton) {
-        addButton.setAttribute("aria-label", "Add " + normalized.name + " to cart");
+        addButton.setAttribute(
+            "aria-label",
+            `Add ${normalized.name} to cart`
+        );
     }
 }
 
-// Keep the HTML product cards usable when the API is offline.
+// Use HTML products when the backend is unavailable.
 function rememberProductsFromPage() {
-    productCards.forEach((card) => {
+    productCards.forEach(card => {
         const id = card.dataset.productId;
-        const name = card.querySelector(".product-details h3")?.textContent.trim();
-        const categoryLabel =
-            card.querySelector(".product-category")?.textContent.trim() || "";
-        const priceText =
-            card.querySelector(".product-price")?.textContent || "";
+
+        const name = card.querySelector(
+            ".product-details h3"
+        )?.textContent.trim();
+
+        const categoryLabel = card.querySelector(
+            ".product-category"
+        )?.textContent.trim() || "";
+
+        const priceText = card.querySelector(
+            ".product-price"
+        )?.textContent || "";
+
         const unitPrice = Number(priceText.replace(/[^\d]/g, ""));
-        const tag = card.querySelector(".product-tag")?.textContent.trim() || "";
+
+        const tag = card.querySelector(
+            ".product-tag"
+        )?.textContent.trim() || "";
 
         if (id && name && Number.isFinite(unitPrice) && unitPrice > 0) {
-            rememberProduct({ id, name, categoryLabel, unitPrice, tag });
+            rememberProduct({
+                id,
+                name,
+                categoryLabel,
+                unitPrice,
+                tag
+            });
         }
     });
 }
 
+// Load products from the Render backend.
 async function loadProducts() {
     try {
-      const response = await fetch("/api/products?featured=true", {
-    credentials: "include"
-});
-        if (!response.ok) throw new Error("Product API returned " + response.status);
-        const result = await response.json();
+        const result = await apiRequest("/api/products?featured=true");
+
         if (Array.isArray(result.products)) {
             result.products.forEach(rememberProduct);
         }
+
+        renderCart();
+        updateCartCounter();
+
     } catch (error) {
-        console.warn("Could not load the product catalog. Using the page products.", error);
+        console.warn(
+            "Could not load products from the backend. Using page products.",
+            error
+        );
     }
 }
 
+// =========================================
+// 5. CART FUNCTIONS
+// =========================================
+
 function saveCart() {
     try {
-        localStorage.setItem(cartStorageKey, JSON.stringify(cart));
+        localStorage.setItem(
+            cartStorageKey,
+            JSON.stringify(cart)
+        );
     } catch (error) {
-        console.warn("This browser could not save the shopping bag.", error);
+        console.warn("Could not save shopping bag.", error);
     }
+
     updateCartCounter();
     renderCart();
 }
 
 function addProductToCart(productId) {
-    if (!productById.has(productId)) return;
-    cart[productId] = Math.min(99, (Number(cart[productId]) || 0) + 1);
+    const id = String(productId);
+
+    if (!productById.has(id)) {
+        console.warn("Product was not found:", id);
+        return;
+    }
+
+    cart[id] = Math.min(
+        99,
+        (Number(cart[id]) || 0) + 1
+    );
+
     saveCart();
 }
 
 function renderCart() {
     const cartItems = document.getElementById("cart-items");
     const subtotalDisplay = document.getElementById("cart-subtotal");
+
     if (!cartItems || !subtotalDisplay) return;
 
     cartItems.replaceChildren();
+
     let subtotal = 0;
     let visibleCount = 0;
 
     Object.entries(cart).forEach(([id, quantity]) => {
         const product = productById.get(id);
-        const safeQuantity = Math.max(0, Math.min(99, Number(quantity) || 0));
+        const safeQuantity = Math.max(
+            0,
+            Math.min(99, Number(quantity) || 0)
+        );
+
         if (!product || safeQuantity < 1) return;
 
-        visibleCount += 1;
+        visibleCount++;
         subtotal += product.unitPrice * safeQuantity;
 
         const row = document.createElement("div");
@@ -188,7 +302,8 @@ function renderCart() {
         name.textContent = product.name;
 
         const price = document.createElement("span");
-        price.textContent = formatPrice(product.unitPrice) + " each";
+        price.textContent = `${formatPrice(product.unitPrice)} each`;
+
         info.append(name, price);
 
         const actions = document.createElement("div");
@@ -200,14 +315,20 @@ function renderCart() {
         const decrease = document.createElement("button");
         decrease.type = "button";
         decrease.textContent = "−";
-        decrease.setAttribute("aria-label", "Remove one " + product.name);
+        decrease.setAttribute(
+            "aria-label",
+            `Remove one ${product.name}`
+        );
+
         decrease.addEventListener("click", () => {
-            const nextQuantity = (Number(cart[id]) || 0) - 1;
-            if (nextQuantity <= 0) {
+            const next = (Number(cart[id]) || 0) - 1;
+
+            if (next <= 0) {
                 delete cart[id];
             } else {
-                cart[id] = nextQuantity;
+                cart[id] = next;
             }
+
             saveCart();
         });
 
@@ -217,18 +338,31 @@ function renderCart() {
         const increase = document.createElement("button");
         increase.type = "button";
         increase.textContent = "+";
-        increase.setAttribute("aria-label", "Add one " + product.name);
+        increase.setAttribute(
+            "aria-label",
+            `Add one ${product.name}`
+        );
+
         increase.addEventListener("click", () => {
-            cart[id] = Math.min(99, (Number(cart[id]) || 0) + 1);
+            cart[id] = Math.min(
+                99,
+                (Number(cart[id]) || 0) + 1
+            );
+
             saveCart();
         });
 
-        quantityControls.append(decrease, quantityText, increase);
+        quantityControls.append(
+            decrease,
+            quantityText,
+            increase
+        );
 
         const remove = document.createElement("button");
         remove.type = "button";
         remove.className = "cart-remove";
         remove.textContent = "Remove";
+
         remove.addEventListener("click", () => {
             delete cart[id];
             saveCart();
@@ -246,23 +380,32 @@ function renderCart() {
     subtotalDisplay.textContent = formatPrice(subtotal);
 }
 
+// =========================================
+// 6. PANELS AND NAVIGATION
+// =========================================
+
 function setPanelState(panel, isOpen) {
     if (!panel) return;
+
     panel.hidden = !isOpen;
+
     const opener = panel === searchPanel
         ? searchOpen
         : panel === accountPanel
             ? accountOpen
             : cartOpen;
+
     opener?.setAttribute("aria-expanded", String(isOpen));
 }
 
 function openPanel(panel) {
-    allPanels.forEach((item) => setPanelState(item, item === panel));
+    allPanels.forEach(item => {
+        setPanelState(item, item === panel);
+    });
 }
 
 function closePanels() {
-    allPanels.forEach((panel) => setPanelState(panel, false));
+    allPanels.forEach(panel => setPanelState(panel, false));
 }
 
 searchOpen?.addEventListener("click", () => {
@@ -280,21 +423,25 @@ cartOpen?.addEventListener("click", () => {
     openPanel(cartPanel);
 });
 
-document.querySelectorAll("[data-close-panel]").forEach((button) => {
+document.querySelectorAll("[data-close-panel]").forEach(button => {
     button.addEventListener("click", closePanels);
 });
 
-document.querySelectorAll(".utility-overlay").forEach((overlay) => {
-    overlay.addEventListener("click", (event) => {
+document.querySelectorAll(".utility-overlay").forEach(overlay => {
+    overlay.addEventListener("click", event => {
         if (event.target === overlay) closePanels();
     });
 });
 
-document.addEventListener("keydown", (event) => {
+document.addEventListener("keydown", event => {
     if (event.key === "Escape") closePanels();
 });
 
-document.querySelectorAll(".nav-links a").forEach((link) => {
+// =========================================
+// 7. MOBILE NAVIGATION
+// =========================================
+
+document.querySelectorAll(".nav-links a").forEach(link => {
     link.addEventListener("click", () => {
         if (navbar && menuToggle) {
             navbar.classList.remove("active");
@@ -307,75 +454,114 @@ document.querySelectorAll(".nav-links a").forEach((link) => {
 if (menuToggle && navbar) {
     menuToggle.addEventListener("click", () => {
         navbar.classList.toggle("active");
+
         const isOpen = navbar.classList.contains("active");
+
         menuToggle.setAttribute("aria-expanded", String(isOpen));
         menuToggle.setAttribute(
             "aria-label",
             isOpen ? "Close navigation" : "Open navigation"
         );
+
         menuToggle.innerHTML = isOpen
             ? '<i class="fa-solid fa-xmark"></i>'
             : '<i class="fa-solid fa-bars"></i>';
     });
 }
 
+// Header scroll effect.
 window.addEventListener("scroll", () => {
-    if (header) header.classList.toggle("scrolled", window.scrollY > 50);
+    if (header) {
+        header.classList.toggle("scrolled", window.scrollY > 50);
+    }
 });
 
+// Automatically update the footer year.
 const currentYear = document.getElementById("current-year");
-if (currentYear) currentYear.textContent = String(new Date().getFullYear());
 
-document.querySelectorAll('a[href^="#"]').forEach((link) => {
-    link.addEventListener("click", (event) => {
+if (currentYear) {
+    currentYear.textContent = String(new Date().getFullYear());
+}
+
+// Smooth scrolling for page navigation links.
+document.querySelectorAll('a[href^="#"]').forEach(link => {
+    link.addEventListener("click", event => {
         const targetId = link.getAttribute("href");
+
         if (!targetId || targetId === "#") return;
 
         const target = document.querySelector(targetId);
+
         if (target) {
             event.preventDefault();
-            target.scrollIntoView({ behavior: "smooth", block: "start" });
+
+            target.scrollIntoView({
+                behavior: "smooth",
+                block: "start"
+            });
         }
     });
 });
 
-document.querySelectorAll(".quick-add").forEach((button) => {
+// =========================================
+// 8. QUICK ADD BUTTONS
+// =========================================
+
+document.querySelectorAll(".quick-add").forEach(button => {
     button.addEventListener("click", () => {
-        const productId = button.closest(".product-card")?.dataset.productId;
+        const productId = button.closest(
+            ".product-card"
+        )?.dataset.productId;
+
         if (!productId) return;
 
         addProductToCart(productId);
+
         button.innerHTML = '<i class="fa-solid fa-check"></i>';
-        button.setAttribute("aria-label", "Product added to shopping bag");
+        button.setAttribute(
+            "aria-label",
+            "Product added to shopping bag"
+        );
 
         window.setTimeout(() => {
             button.innerHTML = '<i class="fa-solid fa-plus"></i>';
-            const product = productById.get(productId);
+
+            const product = productById.get(String(productId));
+
             button.setAttribute(
                 "aria-label",
-                product ? "Add " + product.name + " to cart" : "Add product to cart"
+                product
+                    ? `Add ${product.name} to cart`
+                    : "Add product to cart"
             );
         }, 1000);
     });
 });
+
+// =========================================
+// 9. PRODUCT SEARCH
+// =========================================
 
 const searchInput = document.getElementById("product-search");
 const searchResults = document.getElementById("search-results");
 
 function searchProducts(query) {
     if (!searchResults) return;
+
     searchResults.replaceChildren();
 
     const term = query.trim().toLowerCase();
+
     if (!term) {
         const hint = document.createElement("p");
         hint.className = "panel-hint";
         hint.textContent = "Start typing to find a product.";
+
         searchResults.appendChild(hint);
         return;
     }
 
-    const matches = Array.from(productById.values()).filter((product) =>
+    const matches = Array.from(productById.values()).filter(product =>
         product.name.toLowerCase().includes(term) ||
         product.categoryLabel.toLowerCase().includes(term)
     );
@@ -385,7 +571,7 @@ function searchProducts(query) {
         return;
     }
 
-    matches.forEach((product) => {
+    matches.forEach(product => {
         const row = document.createElement("div");
         row.className = "search-result";
 
@@ -397,11 +583,13 @@ function searchProducts(query) {
 
         const price = document.createElement("span");
         price.textContent = formatPrice(product.unitPrice);
+
         info.append(name, price);
 
         const addButton = document.createElement("button");
         addButton.type = "button";
         addButton.textContent = "Add to bag";
+
         addButton.addEventListener("click", () => {
             addProductToCart(product.id);
             renderCart();
@@ -413,21 +601,35 @@ function searchProducts(query) {
     });
 }
 
-searchInput?.addEventListener("input", (event) => {
+searchInput?.addEventListener("input", event => {
     searchProducts(event.target.value);
 });
 
+// =========================================
+// 10. NEWSLETTER SUBSCRIPTION
+// =========================================
+
 const newsletterForm = document.getElementById("newsletter-form");
-newsletterForm?.addEventListener("submit", async (event) => {
+
+newsletterForm?.addEventListener("submit", async event => {
     event.preventDefault();
 
-    const emailInput = newsletterForm.querySelector('input[type="email"]');
+    const emailInput = newsletterForm.querySelector(
+        'input[type="email"]'
+    );
+
     const status = document.getElementById("newsletter-status");
-    const submitButton = newsletterForm.querySelector('button[type="submit"]');
+
+    const submitButton = newsletterForm.querySelector(
+        'button[type="submit"]'
+    );
+
     const email = emailInput?.value.trim();
 
     if (!email) {
-        if (status) status.textContent = "Please enter your email address.";
+        if (status) {
+            status.textContent = "Please enter your email address.";
+        }
         return;
     }
 
@@ -435,44 +637,47 @@ newsletterForm?.addEventListener("submit", async (event) => {
     if (status) status.textContent = "Joining the list…";
 
     try {
-        const response = await fetch("/api/newsletter", {
+        const result = await apiRequest("/api/newsletter", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "same-origin",
             body: JSON.stringify({ email })
         });
-        const result = await response.json().catch(() => ({}));
-
-        if (!response.ok) {
-            throw new Error(result.error || "We could not save your email.");
-        }
 
         if (status) {
             status.textContent = result.alreadySubscribed
                 ? "That email is already on the list."
                 : "Thank you for joining the House of Zubby community!";
         }
+
         newsletterForm.reset();
+
     } catch (error) {
         if (status) {
-            status.textContent = error.message ||
-                "We could not save your email just now. Please try again.";
+            status.textContent =
+                error.message || "We could not save your email. Please try again.";
         }
     } finally {
         if (submitButton) submitButton.disabled = false;
     }
 });
 
+// =========================================
+// 11. CUSTOMER AUTHENTICATION
+// =========================================
+
 const accountForm = document.getElementById("account-form");
 const accountModeSwitch = document.getElementById("auth-mode-switch");
+
 const accountNameField = document.getElementById("account-name-field");
 const accountNameInput = document.getElementById("account-name");
 const accountEmailInput = document.getElementById("account-email");
 const accountPasswordInput = document.getElementById("account-password");
+
 const accountSubmit = document.getElementById("account-submit");
 const accountStatus = document.getElementById("account-status");
+
 const accountTitle = document.getElementById("account-title");
 const accountHint = document.getElementById("account-hint");
+
 const accountSignedIn = document.getElementById("account-signed-in");
 const accountUserDetails = document.getElementById("account-user-details");
 const accountLogout = document.getElementById("account-logout");
@@ -480,125 +685,162 @@ const accountLogout = document.getElementById("account-logout");
 let authMode = "login";
 let currentUser = null;
 
+// Switch between login and registration.
 function setAuthMode(mode) {
     authMode = mode === "register" ? "register" : "login";
+
     const registering = authMode === "register";
 
-    if (accountForm) accountForm.hidden = false;
+    if (accountForm) accountForm.hidden = Boolean(currentUser);
     if (accountNameField) accountNameField.hidden = !registering;
     if (accountNameInput) accountNameInput.required = registering;
-    if (accountModeSwitch) accountModeSwitch.hidden = Boolean(currentUser);
-    if (accountSignedIn) accountSignedIn.hidden = Boolean(currentUser);
 
-    document.querySelectorAll("[data-auth-mode]").forEach((button) => {
+    if (accountModeSwitch) {
+        accountModeSwitch.hidden = Boolean(currentUser);
+    }
+
+    if (accountSignedIn) {
+        accountSignedIn.hidden = !currentUser;
+    }
+
+    document.querySelectorAll("[data-auth-mode]").forEach(button => {
         button.setAttribute(
             "aria-pressed",
             String(button.dataset.authMode === authMode)
         );
     });
 
-    if (accountTitle) {
-        accountTitle.textContent = registering ? "Create Your Account" : "Welcome Back";
+    if (!currentUser) {
+        if (accountTitle) {
+            accountTitle.textContent = registering
+                ? "Create Your Account"
+                : "Welcome Back";
+        }
+
+        if (accountHint) {
+            accountHint.textContent = registering
+                ? "Create a customer account to keep your House of Zubby experience close."
+                : "Sign in to view your customer account, or create an account to get started.";
+        }
+
+        if (accountSubmit) {
+            accountSubmit.textContent = registering
+                ? "CREATE ACCOUNT"
+                : "SIGN IN";
+        }
     }
-    if (accountHint) {
-        accountHint.textContent = registering
-            ? "Create a customer account to keep your House of Zubby experience close."
-            : "Sign in to view your customer account, or create an account to get started.";
-    }
-    if (accountSubmit) {
-        accountSubmit.textContent = registering ? "CREATE ACCOUNT" : "SIGN IN";
-    }
+
     if (accountPasswordInput) {
-        accountPasswordInput.autocomplete = registering ? "new-password" : "current-password";
+        accountPasswordInput.autocomplete = registering
+            ? "new-password"
+            : "current-password";
+
         accountPasswordInput.placeholder = registering
             ? "At least 10 characters"
             : "Enter your password";
     }
+
     if (accountStatus) accountStatus.textContent = "";
 }
 
-document.querySelectorAll("[data-auth-mode]").forEach((button) => {
-    button.addEventListener("click", () => setAuthMode(button.dataset.authMode));
+document.querySelectorAll("[data-auth-mode]").forEach(button => {
+    button.addEventListener("click", () => {
+        setAuthMode(button.dataset.authMode);
+    });
 });
 
+// Display signed-in customer details.
 function showSignedInUser(user) {
     currentUser = user;
+
     if (checkoutNameInput && !checkoutNameInput.value) {
-        checkoutNameInput.value = user.name;
+        checkoutNameInput.value = user.name || "";
     }
+
     if (checkoutEmailInput && !checkoutEmailInput.value) {
-        checkoutEmailInput.value = user.email;
+        checkoutEmailInput.value = user.email || "";
     }
+
     if (accountForm) accountForm.hidden = true;
     if (accountNameField) accountNameField.hidden = true;
     if (accountModeSwitch) accountModeSwitch.hidden = true;
     if (accountSignedIn) accountSignedIn.hidden = false;
-    if (accountTitle) accountTitle.textContent = "Welcome, " + user.name;
+
+    if (accountTitle) {
+        accountTitle.textContent = `Welcome, ${user.name || "Customer"}`;
+    }
+
     if (accountHint) accountHint.textContent = "";
+
     if (accountUserDetails) {
         accountUserDetails.textContent = user.role === "admin"
-            ? user.email + " · Administrator account"
-            : user.email;
+            ? `${user.email} · Administrator account`
+            : user.email || "";
     }
+
     accountOpen?.setAttribute(
         "aria-label",
-        "Signed in as " + user.name + (user.role === "admin" ? " (admin)" : "")
+        `Signed in as ${user.name || "Customer"}`
     );
 }
 
+// Display the signed-out account form.
 function showSignedOut() {
     currentUser = null;
+
     if (accountForm) {
         accountForm.hidden = false;
         accountForm.reset();
     }
+
     if (accountSignedIn) accountSignedIn.hidden = true;
     if (accountModeSwitch) accountModeSwitch.hidden = false;
-    accountOpen?.setAttribute("aria-label", "Open customer account");
+
+    accountOpen?.setAttribute(
+        "aria-label",
+        "Open customer account"
+    );
+
     setAuthMode(authMode);
 }
 
+// Check whether the customer has an active session.
 async function refreshCurrentUser() {
-    if (!accountStatus) return;
     try {
-       const response = await fetch("/api/auth/me", {
-    credentials: "include",
-    cache: "no-store"
-});
-        if (!response.ok) throw new Error("We could not check your account.");
-        const result = await response.json();
+        const result = await apiRequest("/api/auth/me");
+
         if (result.user) {
             showSignedInUser(result.user);
         } else {
             showSignedOut();
         }
-    } catch {
-        accountStatus.textContent =
-            "We could not check your sign-in status. Please try again.";
+
+    } catch (error) {
+        console.warn("Could not check customer session:", error);
+
+        if (accountStatus) {
+            accountStatus.textContent =
+                "We could not check your sign-in status. Please try again.";
+        }
     }
 }
 
-async function postAuthRequest(url, values) {
-    const response = await fetch(url, {
+// Send login and registration requests.
+async function postAuthRequest(endpoint, values) {
+    return apiRequest(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-      credentials: "include",
-        cache: "no-store",
         body: JSON.stringify(values || {})
     });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        throw new Error(result.error || "We could not complete that request.");
-    }
-    return result;
 }
 
-accountForm?.addEventListener("submit", async (event) => {
+// Login or register a customer.
+accountForm?.addEventListener("submit", async event => {
     event.preventDefault();
 
     const name = accountNameInput?.value.trim() || "";
     const email = accountEmailInput?.value.trim() || "";
     const password = accountPasswordInput?.value || "";
+
     const registering = authMode === "register";
 
     if (registering && name.length < 2) {
@@ -607,253 +849,382 @@ accountForm?.addEventListener("submit", async (event) => {
         return;
     }
 
+    if (!email || !password) {
+        accountStatus.textContent = "Enter your email and password.";
+        return;
+    }
+
+    if (registering && password.length < 10) {
+        accountStatus.textContent =
+            "Your password must contain at least 10 characters.";
+        accountPasswordInput?.focus();
+        return;
+    }
+
     if (registering && new TextEncoder().encode(password).length > 72) {
-        accountStatus.textContent = "Choose a password no longer than 72 UTF-8 bytes.";
+        accountStatus.textContent =
+            "Choose a password no longer than 72 UTF-8 bytes.";
         accountPasswordInput?.focus();
         return;
     }
 
     if (accountSubmit) accountSubmit.disabled = true;
+
     if (accountStatus) {
-        accountStatus.textContent = registering ? "Creating your account…" : "Signing in…";
+        accountStatus.textContent = registering
+            ? "Creating your account…"
+            : "Signing in…";
     }
-try {
-    const response = await fetch(
-        `${API_BASE_URL}/api/payments/paystack/initialize`,
-        {
-            method: "POST",
-            credentials: "include",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            cache: "no-store",
-            body: JSON.stringify({
-                customer: {
-                    name: checkoutNameInput?.value.trim() || "",
-                    email: checkoutEmailInput?.value.trim() || "",
-                    phone: checkoutPhoneInput?.value.trim() || "",
-                    address: checkoutAddressInput?.value.trim() || ""
-                },
-                items
-            })
+
+    try {
+        const endpoint = registering
+            ? "/api/auth/register"
+            : "/api/auth/login";
+
+        const payload = registering
+            ? { name, email, password }
+            : { email, password };
+
+        const result = await postAuthRequest(endpoint, payload);
+
+        if (!result.user) {
+            throw new Error("The server did not return customer details.");
         }
-    );
 
-    const result = await response.json().catch(() => ({}));
+        showSignedInUser(result.user);
 
-    if (!response.ok) {
-        throw new Error(
-            result.error || "We could not start checkout. Please try again."
-        );
+        if (accountStatus) {
+            accountStatus.textContent = registering
+                ? "Your account has been created successfully."
+                : "You have signed in successfully.";
+        }
+
+    } catch (error) {
+        if (accountStatus) {
+            accountStatus.textContent =
+                error.message || "Authentication failed. Please try again.";
+        }
+    } finally {
+        if (accountSubmit) accountSubmit.disabled = false;
+    }
+});
+
+// Customer logout.
+accountLogout?.addEventListener("click", async () => {
+    accountLogout.disabled = true;
+
+    if (accountStatus) {
+        accountStatus.textContent = "Signing out…";
     }
 
-    if (
-        typeof result.authorizationUrl !== "string" ||
-        !result.authorizationUrl.startsWith("https://checkout.paystack.com/")
-    ) {
-        throw new Error("Paystack did not return a valid secure checkout link.");
+    try {
+        await apiRequest("/api/auth/logout", {
+            method: "POST"
+        });
+
+        showSignedOut();
+
+        if (accountStatus) {
+            accountStatus.textContent = "You have signed out successfully.";
+        }
+
+    } catch (error) {
+        if (accountStatus) {
+            accountStatus.textContent =
+                error.message || "Could not sign out. Please try again.";
+        }
+    } finally {
+        accountLogout.disabled = false;
     }
+});
 
-    window.location.assign(result.authorizationUrl);
-
-} catch (error) {
-    if (checkoutStatus) {
-        checkoutStatus.textContent =
-            error.message || "We could not start checkout. Please try again.";
-    }
-
-    if (payButton) payButton.disabled = false;
-}
- 
-});" "
+// =========================================
+// 12. CHECKOUT FORM
+// =========================================
 
 function setCheckoutFormOpen(isOpen) {
     if (checkoutForm) checkoutForm.hidden = !isOpen;
     if (checkoutButton) checkoutButton.hidden = isOpen;
+
     if (isOpen && currentUser) {
         if (checkoutNameInput && !checkoutNameInput.value) {
-            checkoutNameInput.value = currentUser.name;
+            checkoutNameInput.value = currentUser.name || "";
         }
+
         if (checkoutEmailInput && !checkoutEmailInput.value) {
-            checkoutEmailInput.value = currentUser.email;
+            checkoutEmailInput.value = currentUser.email || "";
         }
+
         checkoutNameInput?.focus();
     }
 }
 
+// Open checkout.
 checkoutButton?.addEventListener("click", () => {
-    const hasAvailableItems = Object.entries(cart).some(([productId, quantity]) =>
-        productById.has(productId) && Number(quantity) > 0
+    const hasAvailableItems = Object.entries(cart).some(
+        ([productId, quantity]) =>
+            productById.has(productId) && Number(quantity) > 0
     );
+
     if (!hasAvailableItems) {
-        if (checkoutStatus) checkoutStatus.textContent = "Your shopping bag is empty.";
+        if (checkoutStatus) {
+            checkoutStatus.textContent = "Your shopping bag is empty.";
+        }
         return;
     }
 
     if (checkoutStatus) checkoutStatus.textContent = "";
+
     setCheckoutFormOpen(true);
 });
 
+// Return to the shopping bag.
 document.getElementById("checkout-back-button")?.addEventListener("click", () => {
     setCheckoutFormOpen(false);
+
     if (checkoutStatus) checkoutStatus.textContent = "";
+
     checkoutButton?.focus();
 });
 
-checkoutForm?.addEventListener("submit", async (event) => {
+// =========================================
+// 13. PAYSTACK PAYMENT INITIALIZATION
+// =========================================
+
+checkoutForm?.addEventListener("submit", async event => {
     event.preventDefault();
+
     if (!checkoutForm.reportValidity()) return;
 
     const payButton = document.getElementById("checkout-pay-button");
+
     const items = Object.entries(cart)
-        .filter(([productId, quantity]) => productById.has(productId) && Number(quantity) > 0)
-        .map(([productId, quantity]) => ({ productId, quantity: Number(quantity) }));
+        .filter(([productId, quantity]) =>
+            productById.has(productId) && Number(quantity) > 0
+        )
+        .map(([productId, quantity]) => ({
+            productId,
+            quantity: Number(quantity)
+        }));
 
     if (items.length === 0) {
-        if (checkoutStatus) checkoutStatus.textContent = "Your shopping bag is empty.";
+        if (checkoutStatus) {
+            checkoutStatus.textContent = "Your shopping bag is empty.";
+        }
         return;
     }
 
     if (payButton) payButton.disabled = true;
-    if (checkoutStatus) checkoutStatus.textContent = "Preparing your secure Paystack checkout…";
-
- try {
-    const response = await fetch(
-        "https://house-of-zubby.onrender.com/api/payments/paystack/initialize",
-        {
-            method: "POST",
-            credentials: "include",
-            headers: {
-                "Content-Type": "application/json"
-            },
-            cache: "no-store",
-            body: JSON.stringify({
-                customer: {
-                    name: checkoutNameInput?.value.trim() || "",
-                    email: checkoutEmailInput?.value.trim() || "",
-                    phone: checkoutPhoneInput?.value.trim() || "",
-                    address: checkoutAddressInput?.value.trim() || ""
-                },
-                items
-            })
-        }
-    );
-
-    const result = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-        throw new Error(
-            result.error || "We could not start checkout. Please try again."
-        );
-    }
-
-    if (
-        typeof result.authorizationUrl !== "string" ||
-        !result.authorizationUrl.startsWith("https://checkout.paystack.com/")
-    ) {
-        throw new Error("Paystack did not return a valid secure checkout link.");
-    }
-
-    window.location.assign(result.authorizationUrl);
-
-} catch (error) {
-    console.error("Checkout initialization error:", error);
 
     if (checkoutStatus) {
         checkoutStatus.textContent =
-            error.message || "We could not start checkout. Please try again.";
+            "Preparing your secure Paystack checkout…";
     }
 
-    if (payButton) payButton.disabled = false;
-}
+    try {
+        const result = await apiRequest(
+            "/api/payments/paystack/initialize",
+            {
+                method: "POST",
+                body: JSON.stringify({
+                    customer: {
+                        name: checkoutNameInput?.value.trim() || "",
+                        email: checkoutEmailInput?.value.trim() || "",
+                        phone: checkoutPhoneInput?.value.trim() || "",
+                        address: checkoutAddressInput?.value.trim() || ""
+                    },
+                    items
+                })
+            }
+        );
+
+        if (
+            typeof result.authorizationUrl !== "string" ||
+            !result.authorizationUrl.startsWith(
+                "https://checkout.paystack.com/"
+            )
+        ) {
+            throw new Error(
+                "Paystack did not return a valid secure checkout link."
+            );
+        }
+
+        window.location.assign(result.authorizationUrl);
+
+    } catch (error) {
+        console.error("Checkout initialization error:", error);
+
+        if (checkoutStatus) {
+            checkoutStatus.textContent =
+                error.message || "We could not start checkout. Please try again.";
+        }
+
+        if (payButton) payButton.disabled = false;
+    }
 });
 
+// =========================================
+// 14. PAYMENT STATUS VERIFICATION
+// =========================================
+
 async function fetchCheckoutStatus(reference) {
-    const response = await fetch(
-        "/api/payments/paystack/status?reference=" + encodeURIComponent(reference),
-        { credentials: "same-origin", cache: "no-store" }
+    return apiRequest(
+        "/api/payments/paystack/status?reference=" +
+        encodeURIComponent(reference)
     );
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        throw new Error(result.error || "We could not check this payment yet.");
-    }
-    return result;
 }
 
+// Remove payment parameters after processing.
 function removePaymentReturnFromAddressBar() {
     const url = new URL(window.location.href);
+
     url.searchParams.delete("payment_reference");
     url.searchParams.delete("payment_result");
-    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+
+    window.history.replaceState(
+        {},
+        "",
+        url.pathname + url.search + url.hash
+    );
 }
 
+// Remove items that have already been paid for.
 function removePaidItemsFromCart(order) {
     const storageKey = "hoz-paid-order-" + order.reference;
+
     try {
-        if (window.sessionStorage.getItem(storageKey) === "done") return;
-        for (const item of order.items || []) {
-            const currentQuantity = Number(cart[item.productId]) || 0;
-            const paidQuantity = Number(item.quantity) || 0;
-            const remaining = Math.max(0, currentQuantity - paidQuantity);
-            if (remaining > 0) cart[item.productId] = remaining;
-            else delete cart[item.productId];
+        if (window.sessionStorage.getItem(storageKey) === "done") {
+            return;
         }
+
+        for (const item of order.items || []) {
+            const productId = String(item.productId);
+
+            const currentQuantity = Number(cart[productId]) || 0;
+            const paidQuantity = Number(item.quantity) || 0;
+
+            const remaining = Math.max(
+                0,
+                currentQuantity - paidQuantity
+            );
+
+            if (remaining > 0) {
+                cart[productId] = remaining;
+            } else {
+                delete cart[productId];
+            }
+        }
+
         window.sessionStorage.setItem(storageKey, "done");
+
         saveCart();
+
     } catch {
-        // Keep the paid order valid even if browser storage is unavailable.
+        console.warn("Could not update the shopping bag after payment.");
     }
 }
 
+// Check payment after the customer returns from Paystack.
 async function handlePaymentReturn() {
     const url = new URL(window.location.href);
+
     const reference = url.searchParams.get("payment_reference");
-    const invalidResult = url.searchParams.get("payment_result") === "invalid";
+
+    const invalidResult =
+        url.searchParams.get("payment_result") === "invalid";
+
     if (!reference && !invalidResult) return;
 
     openPanel(cartPanel);
     setCheckoutFormOpen(false);
 
     if (invalidResult) {
-        if (checkoutStatus) checkoutStatus.textContent = "We could not identify the payment. Your bag is still saved; please try checkout again.";
+        if (checkoutStatus) {
+            checkoutStatus.textContent =
+                "We could not identify the payment. Your bag is still saved; please try checkout again.";
+        }
+
         removePaymentReturnFromAddressBar();
         return;
     }
 
-    if (checkoutStatus) checkoutStatus.textContent = "Checking your payment with Paystack…";
+    if (checkoutStatus) {
+        checkoutStatus.textContent =
+            "Checking your payment with Paystack…";
+    }
+
     try {
         let order = await fetchCheckoutStatus(reference);
-        for (let attempt = 0; order.status === "pending" && attempt < 3; attempt += 1) {
-            await new Promise((resolve) => window.setTimeout(resolve, 2500));
+
+        // Retry while the payment is still pending.
+        for (
+            let attempt = 0;
+            order.status === "pending" && attempt < 3;
+            attempt++
+        ) {
+            await new Promise(resolve => {
+                window.setTimeout(resolve, 2500);
+            });
+
             order = await fetchCheckoutStatus(reference);
         }
 
         if (order.status === "paid") {
             removePaidItemsFromCart(order);
+
             if (checkoutStatus) {
-                checkoutStatus.textContent = "Payment confirmed. Your order has been recorded, and your shopping bag is updated.";
+                checkoutStatus.textContent =
+                    "Payment confirmed. Your order has been recorded, and your shopping bag is updated.";
             }
+
             removePaymentReturnFromAddressBar();
+
         } else if (order.status === "failed") {
-            if (checkoutStatus) checkoutStatus.textContent = "Payment was not completed. Your shopping bag is still saved, so you can try again.";
+            if (checkoutStatus) {
+                checkoutStatus.textContent =
+                    "Payment was not completed. Your shopping bag is still saved, so you can try again.";
+            }
+
             removePaymentReturnFromAddressBar();
+
         } else if (order.status === "review") {
-            if (checkoutStatus) checkoutStatus.textContent = "Paystack needs to confirm a payment detail. Please contact House of Zubby before paying again.";
+            if (checkoutStatus) {
+                checkoutStatus.textContent =
+                    "Paystack needs to confirm a payment detail. Please contact House of Zubby before paying again.";
+            }
+
             removePaymentReturnFromAddressBar();
+
         } else if (checkoutStatus) {
-            checkoutStatus.textContent = "Your payment is still processing. Leave this page open or refresh in a moment to check again.";
+            checkoutStatus.textContent =
+                "Your payment is still processing. Refresh in a moment to check again.";
         }
+
     } catch (error) {
+        console.error("Payment verification error:", error);
+
         if (checkoutStatus) {
-            checkoutStatus.textContent = error.message || "We could not check this payment yet. Refresh this page in a moment.";
+            checkoutStatus.textContent =
+                error.message ||
+                "We could not check this payment yet. Refresh this page in a moment.";
         }
     }
 }
 
+// =========================================
+// 15. START THE STOREFRONT
+// =========================================
+
+// Load HTML products first so the cart works immediately.
 rememberProductsFromPage();
+
 updateCartCounter();
 renderCart();
+
+// Load products and refresh customer session.
 loadProducts();
 setAuthMode("login");
 refreshCurrentUser();
+
+// Check whether the customer has returned from Paystack.
 handlePaymentReturn();
