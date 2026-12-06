@@ -1,7 +1,9 @@
 /* =========================================
    HOUSE OF ZUBBY - STOREFRONT INTERACTIONS
+   
 ========================================= */
-
+// House of Zubby backend API
+const API_BASE_URL = "https://house-of-zubby.onrender.com";
 const menuToggle = document.getElementById("menu-toggle");
 const navbar = document.getElementById("navbar");
 const header = document.getElementById("header");
@@ -616,42 +618,56 @@ accountForm?.addEventListener("submit", async (event) => {
         accountStatus.textContent = registering ? "Creating your account…" : "Signing in…";
     }
 
-    try {
-        const url = registering ? "/api/auth/register" : "/api/auth/login";
-        const payload = registering
-            ? { name, email, password }
-            : { email, password };
-        const result = await postAuthRequest(url, payload);
-        showSignedInUser(result.user);
-        if (accountStatus) {
-            accountStatus.textContent = registering
-                ? "Your account is ready."
-                : "You are signed in.";
+try {
+    // Send checkout request to the Render backend.
+    const response = await fetch(
+        "https://house-of-zubby.onrender.com/api/payments/paystack/initialize",
+        {
+            method: "POST",
+            credentials: "include",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            cache: "no-store",
+            body: JSON.stringify({
+                customer: {
+                    name: checkoutNameInput?.value.trim() || "",
+                    email: checkoutEmailInput?.value.trim() || "",
+                    phone: checkoutPhoneInput?.value.trim() || "",
+                    address: checkoutAddressInput?.value.trim() || ""
+                },
+                items
+            })
         }
-        accountForm.reset();
-    } catch (error) {
-        if (accountStatus) {
-            accountStatus.textContent =
-                error.message || "We could not sign you in. Please try again.";
-        }
-    } finally {
-        if (accountSubmit) accountSubmit.disabled = false;
-    }
-});
+    );
 
-accountLogout?.addEventListener("click", async () => {
-    if (accountLogout) accountLogout.disabled = true;
-    if (accountStatus) accountStatus.textContent = "Signing out…";
+    const result = await response.json().catch(() => ({}));
 
-    try {
-        await postAuthRequest("/api/auth/logout", {});
-        showSignedOut();
-        if (accountStatus) accountStatus.textContent = "You are signed out.";
-    } catch (error) {
-        if (accountStatus) accountStatus.textContent = error.message;
-    } finally {
-        if (accountLogout) accountLogout.disabled = false;
+    if (!response.ok) {
+        throw new Error(
+            result.error || "We could not start checkout. Please try again."
+        );
     }
+
+    if (
+        typeof result.authorizationUrl !== "string" ||
+        !result.authorizationUrl.startsWith("https://checkout.paystack.com/")
+    ) {
+        throw new Error("Paystack did not return a valid secure checkout link.");
+    }
+
+    // Redirect customer to Paystack's secure payment page.
+    window.location.assign(result.authorizationUrl);
+
+} catch (error) {
+    if (checkoutStatus) {
+        checkoutStatus.textContent =
+            error.message || "We could not start checkout. Please try again.";
+    }
+
+    if (payButton) payButton.disabled = false;
+}
+ 
 });
 
 function setCheckoutFormOpen(isOpen) {
