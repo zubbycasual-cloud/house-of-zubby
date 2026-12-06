@@ -717,12 +717,15 @@ checkoutForm?.addEventListener("submit", async (event) => {
     if (payButton) payButton.disabled = true;
     if (checkoutStatus) checkoutStatus.textContent = "Preparing your secure Paystack checkout…";
 
-    try {
-        const response = await fetch("/api/payments/paystack/initialize", {
+ try {
+    const response = await fetch(
+        "https://house-of-zubby.onrender.com/api/payments/paystack/initialize",
+        {
             method: "POST",
             credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
+            headers: {
+                "Content-Type": "application/json"
+            },
             cache: "no-store",
             body: JSON.stringify({
                 customer: {
@@ -733,24 +736,36 @@ checkoutForm?.addEventListener("submit", async (event) => {
                 },
                 items
             })
-        });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) {
-            throw new Error(result.error || "We could not start checkout. Please try again.");
         }
-        if (
-            typeof result.authorizationUrl !== "string" ||
-            !result.authorizationUrl.startsWith("https://checkout.paystack.com/")
-        ) {
-            throw new Error("Paystack did not return a valid secure checkout link.");
-        }
-        window.location.assign(result.authorizationUrl);
-    } catch (error) {
-        if (checkoutStatus) {
-            checkoutStatus.textContent = error.message || "We could not start checkout. Please try again.";
-        }
-        if (payButton) payButton.disabled = false;
+    );
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+        throw new Error(
+            result.error || "We could not start checkout. Please try again."
+        );
     }
+
+    if (
+        typeof result.authorizationUrl !== "string" ||
+        !result.authorizationUrl.startsWith("https://checkout.paystack.com/")
+    ) {
+        throw new Error("Paystack did not return a valid secure checkout link.");
+    }
+
+    window.location.assign(result.authorizationUrl);
+
+} catch (error) {
+    console.error("Checkout initialization error:", error);
+
+    if (checkoutStatus) {
+        checkoutStatus.textContent =
+            error.message || "We could not start checkout. Please try again.";
+    }
+
+    if (payButton) payButton.disabled = false;
+}
 });
 
 async function fetchCheckoutStatus(reference) {
