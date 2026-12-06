@@ -617,11 +617,9 @@ accountForm?.addEventListener("submit", async (event) => {
     if (accountStatus) {
         accountStatus.textContent = registering ? "Creating your account…" : "Signing in…";
     }
-
 try {
-    // Send checkout request to the Render backend.
     const response = await fetch(
-        "https://house-of-zubby.onrender.com/api/payments/paystack/initialize",
+        `${API_BASE_URL}/api/payments/paystack/initialize`,
         {
             method: "POST",
             credentials: "include",
@@ -656,7 +654,6 @@ try {
         throw new Error("Paystack did not return a valid secure checkout link.");
     }
 
-    // Redirect customer to Paystack's secure payment page.
     window.location.assign(result.authorizationUrl);
 
 } catch (error) {
@@ -668,7 +665,7 @@ try {
     if (payButton) payButton.disabled = false;
 }
  
-});
+});" "
 
 function setCheckoutFormOpen(isOpen) {
     if (checkoutForm) checkoutForm.hidden = !isOpen;
