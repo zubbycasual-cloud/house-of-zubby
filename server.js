@@ -1922,20 +1922,15 @@ const publicRootImages = new Set([
   "hero.webp"
 ]);
 
-
-/* =========================================================
-   16. SERVE THE STOREFRONT HOMEPAGE
-========================================================= */
-
-app.get("/", (request, response, next) => {
-  response.sendFile(
-    path.join(publicDirectory, "index.html"),
-    error => {
-      if (error) next(error);
-    }
-  );
+// Backend homepage — storefront is hosted on Netlify.
+app.get("/", (request, response) => {
+  response.json({
+    success: true,
+    message: "House of Zubby backend is running.",
+    frontend: "https://houseofzubby.netlify.app",
+    health: "/api/health"
+  });
 });
-
 
 /* =========================================================
    17. SERVE ALLOWED ROOT-LEVEL FILES
