@@ -7,7 +7,7 @@
 // 1. BACKEND API CONFIGURATION
 // =========================================
 
-const API_BASE_URL = "https://house-of-zubby.onrender.com";
+const API_BASE_URL = "https://house-of-zubby-3.onrender.com";
 
 async function apiRequest(endpoint, options = {}) {
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
@@ -1228,3 +1228,4 @@ refreshCurrentUser();
 
 // Check whether the customer has returned from Paystack.
 handlePaymentReturn();
+f
